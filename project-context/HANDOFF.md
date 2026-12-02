@@ -20,7 +20,7 @@ Updated: 2026-12-02 (local v1.1.8 multiwindow updater test build)
 | When | Area | What changed | Status |
 | --- | --- | --- | --- |
 | 12-02 | release | app **v1.1.8** 已发布（#465775716，182 MB，`sha256 606bbd9d…`），`latest=v1.1.8` | shipped 1.1.8 |
-| 12-02 | release | User approved: rebuild v1.1.8, commit and re-publish the release | in-progress |
+| 12-02 | release | v1.1.8 re-published: asset sha256 dbd4d7bb…, latest restored, empty v1.1.9 removed | shipped 1.1.8 |
 | 12-01 | ui | Keep-awake shared across windows (R-346, L-348) | done |
 | 12-01 | ui | Policy notice reads the active scheme, shown on switch-off only | done |
 | 12-01 | plugins | Core plugins inside `OmniCOM.pyz`; startup self-repair (R-347, L-349) | done |
@@ -77,6 +77,6 @@ Updated: 2026-12-02 (local v1.1.8 multiwindow updater test build)
 
 ## Next safe check
 
-1. `python tools/make_dist.py --check --zip` must be green, then verify the zip.
-2. Commit + push, `python tools/make_release.py --publish`, then confirm
-   `releases/latest` is v1.1.8 and older versions stay public.
+1. Nothing pending for this cycle: v1.1.8 is live and `latest` points at it.
+2. Before any future publish, confirm `releases/latest` has a ZIP asset - a
+   cancelled upload leaves an empty release that can steal the pointer (L-354).

@@ -6,7 +6,7 @@ Keep the newest ~40 rows live; move older blocks to `archive/worklog-YYYY.md`.
 
 | When | Area | What changed | Status |
 | --- | --- | --- | --- |
-| 12-02 | release | 用户实测通过并批准重发 **v1.1.8**（版本号保持），含 L-352 全窗口正常关闭与 L-353 单字提示修复 | in-progress |
+| 12-02 | release | 重发 **v1.1.8**（#465775716，191165644 B，`sha256 dbd4d7bb…`）：包内证书 240216 B / 121 根、`assets/cacert.pem` 就位，仅包内根证书也能完成 HTTPS；删除误建的空 v1.1.9，`latest` 回到 v1.1.8 | shipped 1.1.8 |
 | 12-02 | release | 发布 app **v1.1.8**（Release #465775716，191154477 B，`sha256 606bbd9d…`，`latest=v1.1.8`） | shipped 1.1.8 |
 | 12-02 | build | 发布前重建：本地 zip 停在「关掉常亮还弹提示」修复之前，与 HEAD 不一致；重建后包内 self‑test + 更新器验收均通过 | done |
 | 12-01 | ui | 常亮开关全窗口同步：`state/awake.json` 每 pid 一份 claim（R-346 / L-348） | done |

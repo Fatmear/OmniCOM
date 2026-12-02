@@ -1,9 +1,8 @@
 # Handled-items ledger
 Updated: 2026-11-25
-One line per item, append-only by ID. Never delete `RULED-OUT` / `REVERTED` history.
+One line per item, append-only by ID; keep `RULED-OUT` / `REVERTED` rows.
 Status: OPEN | FIXED-verified | FIXED-unverified | REVERTED | RULED-OUT
-**How to use this file:** search by keyword (`grep`, Ctrl+F) before investigating
-a symptom. Do not read it end to end.
+Search by keyword before investigating; never read it end to end.
 
 - Full write-ups for L-270..L-343: `archive/ledger-detail-2026.md`.
 - Pre-split file, verbatim: `archive/LEDGER-full-2026-11-25.md`.
@@ -12,6 +11,7 @@ a symptom. Do not read it end to end.
 
 | ID | Symptom keywords | Area | Status | Conclusion (one line) | Evidence |
 | --- | --- | --- | --- | --- | --- |
+| L-354 | latest 指向没有附件的 release / 更新拿不到包 / 空 release 占位 | release | FIXED-verified | v1.1.9 是上传被取消时留下的空壳（`assets=[]`），但 GitHub 把它算作最新，`releases/latest` 指向它后应用内更新拿到的是没有 ZIP 的版本。发布工具只在**资产上传成功后**才应存在 release：取消上传会留下空发布。修法：删除空 release 与标签，`PATCH {make_latest:"true"}` 把指针移回 v1.1.8，之后重读 `/releases/latest` 并下载资产比对 sha256 | R-108；`.artifacts/fix_latest_pointer.py`（删空壳→latest=v1.1.8→资产 sha256 与本地一致→CA 240216 B→修复标记在包内）；tag 页 200、资产 200、v1.1.7 仍 206 |
 | L-353 | 更新等待只显示一个还字 / 单字符 / translation string index | update | FIXED-verified | `update.install.busy.dialog` 错写成字符串，`tr()` 用语言下标得到 zh=还/en=有。改为双语 tuple，关闭中与失败提示分开；两种语言断言完整句子 | R-033/R-108；`UpdateTextTest` 通过；GUI language 6/6、R-107 31/31；`.artifacts/verify_test_bundle.py` 最终 ZIP 双语及 TLS 通过 |
 | L-352 | 更新仍没关全部窗口 / closeAllWindows / 多进程 / L-351 验证不足 | update | FIXED-verified | L-351 只验证等待与失败提示，不能证明自动关闭；`closeAllWindows()` 仅作用于当前进程。worker 对同目录运行时 PID 的顶层窗口发送正常 WM_CLOSE，再确认进程退出；不强杀，不关闭其他安装。保留 1.1.8，仅本地包，不提交、不发布 | R-108 / S-9.6；`tests/test_update_worker.py` 三真实 GUI 进程验证两个正常退出、外部进程存活；完整打包门禁及包内多窗口安装重启通过；下载目录 test ZIP SHA256 fd8eb6af… |
 | L-344 | 导入扩展命令 重复 / duplicate import / 命令越导越多 | ui | FIXED-verified | `import_from` 无条件追加，同一文件导两次就翻倍。改为按「正文 + HEX 模式」判定重复并跳过，返回 (added, skipped) 供界面提示；分组/备注/延时/行尾/勾选不参与判定 | R-344；`.artifacts/probe_import_dedupe.py` 15/15；负向去掉判定后失败 |
