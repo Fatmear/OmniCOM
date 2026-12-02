@@ -1,24 +1,26 @@
 # Current handoff
-Updated: 2026-12-02 (source: v1.1.8 release build for user testing)
+Updated: 2026-12-02 (local v1.1.8 multiwindow updater test build)
 
 ## Now
 
-- **Objective:** ship **v1.1.8** to the user's Downloads folder for hands-on
-  testing. This release carries the three 2026-11-30/12-01 fixes (big-log
-  search, CLI occupancy chip, keep-awake sync + honest notice) and the core
-  plugin self-repair that recovers a 1.1.5-era upgrade.
-- **Version bump done everywhere the R-142 guard looks:** `__version__`,
-  `docs/AI-GUIDE.md`, `tools/make_screenshots.py`, plus regenerated
-  `README.md` / `README.en.md` via `tools/make_readme.py`. `CHANGELOG.md` has a
-  v1.1.8 section. `--version` in `make_release.py` defaults to `__version__`.
-- **Working tree:** uncommitted; verify with `git status`.
+- **Latest user constraints:** user tested the local ZIP successfully and
+  approved **rebuilding, committing and re-publishing v1.1.8** (version stays
+  1.1.8; do not bump to 1.1.9).
+- **L-352:** earlier L-351 waited for other processes but never closed them.
+  Worker now posts WM_CLOSE to windows of PIDs running from the target runtime,
+  then waits for actual exit. No force-kill, no unrelated installation closure.
+- **L-353:** the old waiting label was only "还" because a translation entry
+  was a string rather than a `(zh, en)` tuple. Both full translations fixed;
+  progress now says it is closing windows, not that installation failed.
+- **Version:** restored from the premature 1.1.9 bump to 1.1.8; READMEs regenerated.
+- **Working tree:** intentionally uncommitted; earlier 1.1.8 remains published.
 
 ## In flight
 
 | When | Area | What changed | Status |
 | --- | --- | --- | --- |
 | 12-02 | release | app **v1.1.8** 已发布（#465775716，182 MB，`sha256 606bbd9d…`），`latest=v1.1.8` | shipped 1.1.8 |
-| 12-02 | release | Bumped to 1.1.8, rebuilt bundle + zip for user testing | in-progress |
+| 12-02 | release | User approved: rebuild v1.1.8, commit and re-publish the release | in-progress |
 | 12-01 | ui | Keep-awake shared across windows (R-346, L-348) | done |
 | 12-01 | ui | Policy notice reads the active scheme, shown on switch-off only | done |
 | 12-01 | plugins | Core plugins inside `OmniCOM.pyz`; startup self-repair (R-347, L-349) | done |
@@ -27,6 +29,19 @@ Updated: 2026-12-02 (source: v1.1.8 release build for user testing)
 
 ## Last verified
 
+- `unittest discover -s tests -p test_update_worker.py`: 2/2 (three real GUI
+  processes: two target windows exit normally, other runtime stays alive;
+  full closing/failure sentences in both languages).
+- GUI `--only R-107`: 31/31; `--only language`: 6/6; ruff clean.
+- Packaged installer acceptance passed (`.artifacts/update-selftest.json` ok=true),
+  including normal closure of both windows, restart and preserved file hashes.
+  Harness repair:
+  valid disabled user-plugin fixture; GUI settings isolated from hash sentinels.
+- Final `make_dist.py --check --zip` passed (runtime selftest, TLS, installer).
+- `.artifacts/verify_test_bundle.py`: ZIP source matches, bilingual full sentences
+  verified under embedded Python, HTTPS certificate validation passed.
+- Delivered `C:/Users/Bob.Xian/Downloads/OmniCOM-1.1.8-win64-test.zip`.
+  SHA256: `fd8eb6afab1d0b55b1370217458d6c584a518236ec82450c82b3377771395e60`.
 - `ui_selftest --only R-346`: **22/22**; `--only R-062`: **14/14**;
   `--only R-347`: **8/8**; `--only R-345`: **23/23**.
 - L-349 reproduced end to end: a real 1.1.5 install + its own updater + the
@@ -42,8 +57,9 @@ Updated: 2026-12-02 (source: v1.1.8 release build for user testing)
 ## Open blockers
 
 - L-345: 37-38 pre-existing `ui_selftest` failures; A/B shows they are unrelated.
-- 1.1.5 victims already on disk need the **next** release to recover; nothing
-  shipped can repair them retroactively.
+- Legacy updater copies its own worker, not the incoming ZIP's worker: placing
+  this test ZIP over an old updater cannot retroactively change that installer.
+  To test automatic closure, launch from the rebuilt extracted bundle.
 - R-320 dashboard refresh under load; L-327 history loss; R-331 wrapped chart
   frames.
 
@@ -61,7 +77,6 @@ Updated: 2026-12-02 (source: v1.1.8 release build for user testing)
 
 ## Next safe check
 
-1. `python .artifacts/report_context.py` - every index file inside budget.
-2. `python tools/ui_selftest.py --only R-346` (22/22) and `--only R-347` (8/8).
-3. `python .artifacts/probe_pyz_recover.py` - the archive still carries and can
-   restore both core plugins.
+1. `python tools/make_dist.py --check --zip` must be green, then verify the zip.
+2. Commit + push, `python tools/make_release.py --publish`, then confirm
+   `releases/latest` is v1.1.8 and older versions stay public.

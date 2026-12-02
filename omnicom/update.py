@@ -594,6 +594,9 @@ def launch_installer(bundle_dir: str | None = None,
             "wait_confirmation": wait_confirmation,
             "progress_ui": progress_ui,
             "ready": str(workspace / "window-ready"),
+            # The worker runs isolated (``-I``), so an environment variable may
+            # not reach it; the budget travels in the job instead (L-351).
+            "instance_wait": os.environ.get("OMNICOM_INSTANCE_WAIT", ""),
         }
         job_path = workspace / "job.json"
         job_path.write_text(json.dumps(job), encoding="utf-8")

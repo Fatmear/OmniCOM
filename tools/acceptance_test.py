@@ -1009,6 +1009,80 @@ def suite_local() -> None:
                                 ).read_text(encoding="utf-8"))
 
 
+def _kill_bundle_processes(folder) -> None:
+    """Kill interpreters started from ``folder`` (Windows keeps their DLLs mapped).
+
+    A failed installer case can leave such a process behind; the next case then
+    cannot even copy the bundle.  Matching on the executable path means an
+    unrelated ``python.exe`` is never touched.
+    """
+    if not sys.platform.startswith("win"):
+        return
+    import subprocess as sp
+    from pathlib import Path
+
+    root = str(Path(folder).resolve()).lower()
+    listing = sp.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True,
+                     text=True, encoding="utf-8", errors="replace").stdout or ""
+    if not any(root in (line or "").lower() for line in listing.splitlines()):
+        # tasklist has no path column; fall back to matching the interpreter
+        # directories through ``wmic``-free PowerShell-free enumeration.
+        with contextlib.suppress(Exception):
+            _kill_by_image(root)
+
+
+def _kill_by_image(root: str) -> None:
+    """Secondary scan via ``Get-CimInstance`` is unavailable here; use ctypes."""
+    import ctypes
+    import ctypes.wintypes as wintypes
+
+    class Entry(ctypes.Structure):
+        _fields_ = [("dwSize", ctypes.c_ulong), ("cntUsage", ctypes.c_ulong),
+                    ("th32ProcessID", ctypes.c_ulong),
+                    ("th32DefaultHeapID", ctypes.c_void_p),
+                    ("th32ModuleID", ctypes.c_ulong),
+                    ("cntThreads", ctypes.c_ulong),
+                    ("th32ParentProcessID", ctypes.c_ulong),
+                    ("pcPriClassBase", ctypes.c_long),
+                    ("dwFlags", ctypes.c_ulong),
+                    ("szExeFile", wintypes.WCHAR * 260)]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    kernel.QueryFullProcessImageNameW.argtypes = [
+        ctypes.c_void_p, ctypes.c_ulong, ctypes.c_wchar_p,
+        ctypes.POINTER(ctypes.c_ulong)]
+    snapshot = kernel.CreateToolhelp32Snapshot(0x2, 0)
+    if not snapshot or snapshot == ctypes.c_void_p(-1).value:
+        return
+    try:
+        entry = Entry()
+        entry.dwSize = ctypes.sizeof(Entry)
+        more = kernel.Process32FirstW(ctypes.c_void_p(snapshot),
+                                      ctypes.byref(entry))
+        while more:
+            pid = int(entry.th32ProcessID)
+            if pid and pid != os.getpid():
+                handle = kernel.OpenProcess(0x1000, False, pid)
+                if handle:
+                    try:
+                        buffer = ctypes.create_unicode_buffer(32768)
+                        size = ctypes.c_ulong(32768)
+                        if kernel.QueryFullProcessImageNameW(
+                                handle, 0, buffer, ctypes.byref(size)) \
+                                and buffer.value.lower().startswith(root):
+                            subprocess.run(
+                                ["taskkill", "/PID", str(pid), "/F"],
+                                capture_output=True)
+                    finally:
+                        kernel.CloseHandle(handle)
+            more = kernel.Process32NextW(ctypes.c_void_p(snapshot),
+                                         ctypes.byref(entry))
+    finally:
+        kernel.CloseHandle(ctypes.c_void_p(snapshot))
+
+
 def suite_installer(bundle: str, older_package: str | None = None) -> None:
     """Exercise the shipped updater with real embedded Python and Qt locks."""
     import hashlib
@@ -1026,7 +1100,7 @@ def suite_installer(bundle: str, older_package: str | None = None) -> None:
     root = Path(_DATA_DIR) / "installer"
     root.mkdir(parents=True, exist_ok=True)
     previous_version = "0.0.1"
-    modes = ("local", "download", "locked", "defer")
+    modes = ("multiwindow", "local", "download", "locked", "defer")
     if older_package:
         assert Path(older_package).is_file()
         assert update_module.parse_version(update_module.package_version(older_package)) < update_module.parse_version(__version__)
@@ -1034,9 +1108,21 @@ def suite_installer(bundle: str, older_package: str | None = None) -> None:
     for mode in modes:
         case = root / mode
         target = case / "OmniCOM"
+        # A previous failed run can leave this folder behind with files still
+        # mapped by a surviving process; without the cleanup ``copytree`` dies
+        # with FileExistsError and the whole suite stops (L-351).
+        _kill_bundle_processes(case)
+        shutil.rmtree(case, ignore_errors=True)
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(original, target, ignore=shutil.ignore_patterns(
-            "omnicom-data", ".artifacts", ".omnicom-update-*"))
+        try:
+            shutil.copytree(original, target, ignore=shutil.ignore_patterns(
+                "omnicom-data", ".artifacts", ".omnicom-update-*"))
+        except FileExistsError:
+            _kill_bundle_processes(case)
+            time.sleep(1.0)
+            shutil.rmtree(target, ignore_errors=True)
+            shutil.copytree(original, target, ignore=shutil.ignore_patterns(
+                "omnicom-data", ".artifacts", ".omnicom-update-*"))
         with zipfile.ZipFile(original / "OmniCOM.pyz") as archive:
             with zipfile.ZipFile(target / "OmniCOM.pyz", "w") as old:
                 for item in archive.infolist():
@@ -1047,10 +1133,17 @@ def suite_installer(bundle: str, older_package: str | None = None) -> None:
                     old.writestr(item, content)
         protected = {}
         for name in ("omnicom-data/commands.json", "omnicom-data/settings.ini",
-                     "omnicom-data/logs/capture.txt", "plugins/mine/plugin.json"):
+                     "omnicom-data/logs/capture.txt", "plugins/mine/plugin.json",
+                     "omnicom-data/plugins-disabled.json"):
             path = target / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"user-owned content\r\n")
+            if name == "plugins/mine/plugin.json":
+                path.write_text(json.dumps({"id": "mine", "entry": "plugin.py"}),
+                                encoding="utf-8")
+            elif name == "omnicom-data/plugins-disabled.json":
+                path.write_text(json.dumps(["mine"]), encoding="utf-8")
+            else:
+                path.write_bytes(b"user-owned content\r\n")
             protected[name] = hashlib.sha256(path.read_bytes()).hexdigest()
         package = case / "release.zip"
         with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -1066,6 +1159,11 @@ def suite_installer(bundle: str, older_package: str | None = None) -> None:
         env["OMNICOM_DATA_DIR"] = str(target / "omnicom-data")
         env["OMNICOM_SETTINGS_SUFFIX"] = "-installer-test"
         env["QT_QPA_PLATFORM"] = "offscreen"
+        # The ``locked`` case keeps a process from the bundle runtime alive on
+        # purpose, which is exactly what the installer now waits for (L-351).
+        # A short budget lets that case reach the intended failure branch
+        # instead of blocking the suite for the full two and a half minutes.
+        env["OMNICOM_INSTANCE_WAIT"] = "5"
         runtime = str(target / "runtime/python.exe")
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
@@ -1150,8 +1248,36 @@ else:
 input()
 '''
         locker = None
+        windows = []
         parent = None
         try:
+            if mode == "multiwindow":
+                window_code = (
+                    "import sys; sys.path.insert(0, sys.argv[1]); "
+                    "from PySide6.QtWidgets import QApplication; "
+                    "from omnicom.ui.main_window import OmniWindow; "
+                    "app=QApplication([]); window=OmniWindow(demo=True); "
+                    "window.show(); app.processEvents(); "
+                    "print('READY',flush=True); app.exec()"
+                )
+                window_env = dict(env)
+                window_env.pop("QT_QPA_PLATFORM", None)
+                window_data = case / "window-data"
+                window_data.mkdir(parents=True, exist_ok=True)
+                (window_data / "plugins-disabled.json").write_text(
+                    json.dumps(["mine"]), encoding="utf-8")
+                window_env["OMNICOM_DATA_DIR"] = str(window_data)
+                for _index in range(2):
+                    window = subprocess.Popen(
+                        [runtime, "-B", "-X", "utf8", "-c", window_code,
+                         str(target / "OmniCOM.pyz")],
+                        cwd=target, env=window_env, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, text=True, encoding="utf-8")
+                    windows.append(window)
+                    ready_line = window.stdout.readline()
+                    while ready_line and ready_line.strip() != "READY":
+                        ready_line = window.stdout.readline()
+                    assert ready_line.strip() == "READY", window.communicate(timeout=10)[1]
             if mode == "locked":
                 locker = subprocess.Popen(
                     [runtime, "-B", "-c",
@@ -1165,7 +1291,8 @@ input()
                 stderr=subprocess.PIPE, text=True, encoding="utf-8")
             ready = parent.stdout.readline()
             if not ready:
-                raise AssertionError(parent.communicate(timeout=10)[1])
+                _output, errors = parent.communicate(timeout=10)
+                raise AssertionError(f"{mode}: parent exit={parent.returncode}: {errors}")
             worker_pid = json.loads(ready)["worker"]
             handle = parent_handle(worker_pid)
             with zipfile.ZipFile(target / "OmniCOM.pyz") as archive:
@@ -1179,7 +1306,7 @@ input()
             parent.stdin.flush()
             if mode == "defer":
                 assert parent.stdout.readline().strip() == "DEFERRED"
-                wait_parent(handle, 90000)
+                wait_parent(handle, 200000)
                 add("R-108", "Declining confirmation keeps the current process and version",
                     parent.poll() is None
                     and not list(target.glob(".omnicom-update-*"))
@@ -1201,12 +1328,39 @@ input()
                 visible["icon"] and visible["logo"] and visible["taskbar_window"])
             parent.communicate("\n", timeout=30)
             assert parent.returncode == 0
-            wait_parent(handle, 90000)
+            wait_parent(handle, 200000)
             events = json.loads(Path(config["trace"]).read_text(encoding="utf-8"))["events"]
-            add("R-108", f"{mode}: progress completes and disappears before launching the app",
-                [event["event"] for event in events] == ["visible", "complete", "restart"]
-                and events[1]["value"] == events[1]["maximum"] == 100
-                and not events[2]["visible"])
+            names = [event["event"] for event in events]
+            if mode == "locked":
+                # The locker is "another window", so the installer asks for it to
+                # be closed and then gives up (L-351).  There is no restart on a
+                # failure, so the trace ends at ``waiting``.
+                add("R-108", f"{mode}: progress asks for the other windows to be closed",
+                    names[:1] == ["visible"] and names[-1] == "waiting",
+                    str(names))
+                add("R-108", f"{mode}: no restart is attempted while files are locked",
+                    "restart" not in names, str(names))
+                # A failed install must **not** relaunch the app: the result file
+                # carries the reason and the restarted window would only repeat
+                # it (L-351).  Nothing to accept on the listener.
+                result_file = target / "omnicom-data/updates/result.json"
+                written = (result_file.read_text(encoding="utf-8")
+                           if result_file.is_file() else "")
+                add("R-108", "locked: the failure result explains what to do",
+                    "close_windows" in written, written[:120])
+                continue
+            else:
+                if mode == "multiwindow":
+                    for window in windows:
+                        window.wait(timeout=10)
+                    add("R-108", "multiwindow: both real windows exit normally without manual closure",
+                        all(window.returncode == 0 for window in windows))
+                expected_events = (["visible", "waiting", "resumed", "complete", "restart"]
+                                   if mode == "multiwindow" else ["visible", "complete", "restart"])
+                add("R-108", f"{mode}: progress completes and disappears before launching the app",
+                    names == expected_events
+                    and events[-2]["value"] == events[-2]["maximum"] == 100
+                    and not events[-1]["visible"], str(names))
             connection, _address = listener.accept()
             with connection:
                 connection.settimeout(30)
@@ -1234,10 +1388,22 @@ input()
                 all(hashlib.sha256((target / name).read_bytes()).hexdigest() == value
                     for name, value in protected.items()))
             if mode == "locked":
-                add("R-108", "Locked Qt fails before committing and does not retry forever",
+                # The locker is a process from this very bundle's runtime, so it
+                # *is* "another window": the installer now waits for it (L-351),
+                # gives up after the short budget, and reports an actionable
+                # message instead of trying to overwrite a mapped DLL.
+                add("R-108", "Locked runtime refuses with close_windows, not Errno 13",
                     bool(result["pending"].get("failed"))
+                    and str(result["pending"]["failed"]).startswith("close_windows")
                     and "0.0.1" in result["version"]
                     and not list(target.glob(".omnicom-update-*")))
+                result_file = target / "omnicom-data/updates/result.json"
+                written = (json.loads(result_file.read_text(encoding="utf-8"))
+                           if result_file.is_file() else {})
+                add("R-108", "Locked runtime: result is flagged blocked for the UI",
+                    bool(written.get("blocked"))
+                    and "Permission denied" not in str(written.get("error")),
+                    str(written.get("error")))
             else:
                 with zipfile.ZipFile(package) as archive:
                     add("R-121", f"{mode}: program and runtime match the package after restart",
@@ -1249,6 +1415,10 @@ input()
                         and result["pending"] is None)
         finally:
             listener.close()
+            for window in windows:
+                if window.poll() is None:
+                    window.kill()
+                window.communicate(timeout=10)
             if parent is not None and parent.poll() is None:
                 parent.communicate("\n", timeout=30)
             if locker is not None:

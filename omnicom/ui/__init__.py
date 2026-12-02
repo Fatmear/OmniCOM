@@ -73,6 +73,14 @@ def _show_update_result(window, startup_error: str = "") -> None:
         return
     error = str(result.get("error") or tr("update.version.mismatch",
                                         expected=expected, current=__version__))
+    if result.get("blocked") or error.startswith("close_windows"):
+        # The installer could not replace runtime DLLs because another window
+        # still had them open.  Telling the user "Permission denied" (what the
+        # raw WinError said) never helped; the action is "close every window"
+        # (L-351).
+        QMessageBox.warning(window, tr("update.title"),
+                            tr("update.install.busy", version=__version__))
+        return
     QMessageBox.warning(window, tr("update.title"),
                         tr("update.install.failed", err=error, version=__version__))
 

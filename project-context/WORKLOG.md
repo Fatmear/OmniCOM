@@ -6,6 +6,7 @@ Keep the newest ~40 rows live; move older blocks to `archive/worklog-YYYY.md`.
 
 | When | Area | What changed | Status |
 | --- | --- | --- | --- |
+| 12-02 | release | 用户实测通过并批准重发 **v1.1.8**（版本号保持），含 L-352 全窗口正常关闭与 L-353 单字提示修复 | in-progress |
 | 12-02 | release | 发布 app **v1.1.8**（Release #465775716，191154477 B，`sha256 606bbd9d…`，`latest=v1.1.8`） | shipped 1.1.8 |
 | 12-02 | build | 发布前重建：本地 zip 停在「关掉常亮还弹提示」修复之前，与 HEAD 不一致；重建后包内 self‑test + 更新器验收均通过 | done |
 | 12-01 | ui | 常亮开关全窗口同步：`state/awake.json` 每 pid 一份 claim（R-346 / L-348） | done |
@@ -41,5 +42,4 @@ Keep the newest ~40 rows live; move older blocks to `archive/worklog-YYYY.md`.
 | 11-23 | docs | 完成 v1.1.7 重发核验与缺陷交接 | done |
 | 11-23 | core | 修复帮助菜单显示键名与停用插件无法恢复，重发 1.1.7 | done |
 
-Archived: nothing yet (this file was created 2026-11-25 from `git log`, so
-the 24 most recent commits are the starting window).
+Archived: nothing yet (initial rows reconstructed from `git log`, 2026-11-25).

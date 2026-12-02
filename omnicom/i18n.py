@@ -455,8 +455,8 @@ _TABLE: dict[str, tuple[str, str]] = {
     "update.preparing.progress": ("正在准备更新文件（{done}/{total}），需要一点时间，请保持窗口打开。",
                                   "Preparing update files ({done}/{total}). This may take a little time; keep this window open."),
     "update.restart.title": ("确认重启安装", "Confirm restart to install"),
-    "update.restart.confirm": ("版本 {version} 已准备好。\n安装和重新打开需要一点时间，期间会显示进度窗口。\n将暂时断开串口，原有数据和设置会保留。\n现在重启并安装吗？",
-                               "Version {version} is prepared.\nInstallation and reopening may take a little time; a progress window will remain visible.\nSerial connections will close temporarily. Your data and settings are kept.\nRestart and install now?"),
+    "update.restart.confirm": ("版本 {version} 已准备好。\n安装和重新打开需要一点时间，期间会显示进度窗口。\n将关闭此安装目录的所有 OmniCOM 窗口并暂时断开串口，原有数据和设置会保留。\n现在重启并安装吗？",
+                               "Version {version} is prepared.\nInstallation and reopening may take a little time; a progress window will remain visible.\nAll OmniCOM windows from this installation will close and serial connections will disconnect temporarily. Your data and settings are kept.\nRestart and install now?"),
     "update.restart.action": ("重启安装", "Restart to install"),
     "update.restart.deferred": ("尚未安装，当前程序继续运行。准备好后可点「重启安装」。",
                                 "Not installed. The current app is still running. Choose Restart to install when ready."),
@@ -469,6 +469,19 @@ _TABLE: dict[str, tuple[str, str]] = {
                        "Update successful!\nCurrent version: {version}\nYour data and settings have been kept."),
     "update.install.failed": ("更新未完成：{err}\n当前版本：{version}",
                               "Update did not complete: {err}\nCurrent version: {version}"),
+    "update.install.closing": ("正在关闭此安装目录的所有 OmniCOM 窗口，请稍候。",
+                                "Closing all OmniCOM windows from this installation. Please wait."),
+    "update.install.busy": ("还有 OmniCOM 窗口没有关闭（文件正在被占用）。\n"
+                            "请把**所有** OmniCOM 窗口都关掉——不只是一个——然后重新点一次更新。\n"
+                            "当前版本：{version}",
+                            "Another OmniCOM window is still open (its files are in use).\n"
+                            "Close **every** OmniCOM window - not just one - then start the "
+                            "update again.\nCurrent version: {version}"),
+    "update.install.busy.dialog": ("还有 OmniCOM 窗口没有关闭，更新没有完成。\n\n"
+                                   "请把所有 OmniCOM 窗口（包括后台没有最小化的）都关掉，"
+                                   "然后重新更新一次。",
+                                   "Some OmniCOM windows could not close. The update did not complete.\n\n"
+                                   "Close all remaining OmniCOM windows and retry the update."),
     "update.version.mismatch": ("目标版本为 {expected}，实际运行版本为 {current}",
                                 "Expected version {expected}, but running {current}"),
     "update.applied": ("已更新到 {version}（原有数据和设置都保留了）",

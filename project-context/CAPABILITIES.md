@@ -73,3 +73,4 @@ Every non-`working` row cites a requirement or ledger id.
 | Portable folder, no installer, no self-built exe | working | bundled CPython + trimmed Qt | R-019/R-083 |
 | Build gate refuses a package whose HTTPS is broken | working | `make_dist._verify_tls()` runs in-bundle | R-342 |
 | Core plugins ship, store plugins do not | working | `CORE_PLUGINS` = terminal/transfer only | R-174/R-293 |
+| S-9.6 Update closes every window from the same portable installation | working | Three GUI processes prove isolation; packaged multiwindow installer closes both windows, updates and restarts; L-352 | R-108 |

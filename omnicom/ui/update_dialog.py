@@ -600,6 +600,11 @@ class UpdateDialog(QDialog):
         progress_ui = {"title": tr("update.title"),
                        "message": tr("update.installing"),
                        "complete": tr("update.install.complete", version=version),
+                       # Shown while the installer waits for the *other* windows
+                       # to close, and as the failure text when they never do
+                       # (raw "Permission denied" told the user nothing, L-351).
+                       "close_windows": tr("update.install.closing"),
+                       "busy": tr("update.install.busy.dialog"),
                        "stylesheet": theme.app_stylesheet(),
                        "center": [center.x(), center.y()]}
 
