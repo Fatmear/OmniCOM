@@ -20,6 +20,9 @@ plus an independent ``Match case`` switch that applies to every mode.
 from __future__ import annotations
 
 import re
+import time
+from collections import deque
+from collections.abc import Callable
 from datetime import datetime
 
 from PySide6.QtCore import (
@@ -29,6 +32,7 @@ from PySide6.QtCore import (
     QSize,
     Qt,
     QTime,
+    QTimer,
     Signal,
 )
 from PySide6.QtGui import (
@@ -65,6 +69,19 @@ from .widgets import (
 )
 
 MAX_HITS = 20000
+#: Rows inserted in the same turn as the search.  Everything above this is
+#: appended in ``FILL_BUDGET_MS`` slices on later event-loop turns, so a search
+#: that hits the cap never freezes the window: 20 000 rows cost 1432 ms of
+#: ``addItem`` (measured, L-346), which is a frozen window when paid at once.
+FILL_FIRST = 1200
+FILL_BUDGET_MS = 8.0
+#: How long the box waits after the last keystroke before scanning the buffer.
+#:
+#: Incremental search used to run on **every** character, so typing ``MAN=1``
+#: into a 100 MB log (840 k lines) did six full scans - and one scan measured
+#: 4478 ms, i.e. the window was dead for most of half a minute (L-346).  Typing
+#: is now coalesced; Enter / 查找全部 still answers immediately.
+TYPING_DELAY_MS = 220
 
 
 def fuzzy_match(needle: str, haystack: str, case: bool) -> bool:
@@ -231,6 +248,27 @@ class SearchPanel(QWidget):
         self._batching = False
         #: Cached ``QFontMetrics`` for the row-width measurement (R-158 / L-242).
         self._metrics: QFontMetrics | None = None
+        #: Cached monospaced cell width, 0 for a proportional face (R-345).
+        self._cell_cache: int | None = None
+        #: Typing coalescing (R-345 / L-346).
+        self._typing_timer = QTimer(self)
+        self._typing_timer.setSingleShot(True)
+        self._typing_timer.setInterval(TYPING_DELAY_MS)
+        self._typing_timer.timeout.connect(self._run_debounced)
+        #: Prepared matcher, rebuilt only when needles / mode / case change.
+        self._matcher_key: tuple | None = None
+        self._matcher_fn: Callable[[str], bool] | None = None
+        #: The previous scan, so one more typed character filters its hits
+        #: instead of walking the whole buffer again (R-345).
+        self._last_scan: dict | None = None
+        #: True when the last scan hit ``MAX_HITS`` and stopped early.
+        self._truncated = False
+        #: Rows still waiting to be appended, and the timer that drains them.
+        self._fill_queue: deque[tuple[int, str]] = deque()
+        self._fill_timer = QTimer(self)
+        self._fill_timer.setSingleShot(True)
+        self._fill_timer.setInterval(0)
+        self._fill_timer.timeout.connect(self._fill_step)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -532,6 +570,23 @@ class SearchPanel(QWidget):
         self.fullscreenToggled.emit(self._fullscreen)
 
     # ------------------------------------------------------- row width (R-158)
+    def _row_cell(self) -> int:
+        """Width of one monospaced cell, or 0 when the face is proportional.
+
+        The results face is Consolas (``theme.mono_font``), in which **every**
+        glyph advances exactly one cell (measured, L-235).  Measuring 2000 rows
+        cost 101.5 ms of a 1432 ms 20 000-row build, almost all of it wasted on
+        ASCII rows that are simply ``len * cell`` (L-346).  A proportional face
+        (user picked another log font) answers 0 and keeps the exact path.
+        """
+        cached = self._cell_cache
+        if cached is not None:
+            return cached
+        metrics = self._metrics
+        zero, wide = metrics.horizontalAdvance("0"), metrics.horizontalAdvance("W")
+        self._cell_cache = zero if zero and zero == wide else 0
+        return self._cell_cache
+
     def _wanted_width(self, text: str) -> int:
         """Pixel width a sidebar row needs to show ``text`` without wrapping."""
         # ``QFontMetrics`` is built once, not once per row: constructing it 2000
@@ -540,6 +595,10 @@ class SearchPanel(QWidget):
             self._metrics = QFontMetrics(self.results.font())
         # The sheet's item padding (3px 6px) plus slack for the scroll thumb
         # sitting over the final glyphs.
+        if text.isascii():
+            cell = self._row_cell()
+            if cell:
+                return len(text) * cell + 24
         return self._metrics.horizontalAdvance(text) + 24
 
     def _apply_grid(self) -> None:
@@ -612,8 +671,19 @@ class SearchPanel(QWidget):
     def _on_text_changed(self, _text: str) -> None:
         # Once keywords exist the box is a "add another keyword" field; with no
         # keywords it behaves like incremental search so typing shows results.
-        if not self.keywords:
+        if self.keywords:
+            return
+        if not self._needles():
+            # Nothing to find: clearing is free and must not wait 220 ms, or the
+            # previous results stay on screen while the box already looks empty.
+            self._typing_timer.stop()
             self.run_search()
+            return
+        self._typing_timer.start()
+
+    def _run_debounced(self) -> None:
+        """The typing timer fired: scan once for the whole word typed so far."""
+        self.run_search()
 
     def add_keyword(self, raw: str) -> None:
         keyword = (raw or "").strip()
@@ -657,7 +727,73 @@ class SearchPanel(QWidget):
             needles.append(pending)
         return needles
 
+    def _scan_key(self) -> tuple:
+        """Everything the matcher depends on, as one hashable value."""
+        return (tuple(self._needles()), self.match_mode(),
+                self.mode_box.currentData() or "all", self.case_sensitive())
+
+    def _build_matcher(self) -> Callable[[str], bool]:
+        """Compile mode / case / needles into one predicate **once**.
+
+        The old path resolved them inside a per-line method: ``match()`` read the
+        combo boxes through Qt for every one of 840 k lines and cost 4815 ms of
+        a 4478 ms search - the matcher was the search (L-346).  A predicate
+        resolved outside the loop costs the same scan in 90-750 ms.
+        """
+        needles = self._needles()
+        mode = self.match_mode()
+        combine_all = (self.mode_box.currentData() or "all") == "all"
+        case = self.case_sensitive()
+        self._regex_error = ""
+        if mode == "regex":
+            patterns: list[re.Pattern[str]] = []
+            for needle in needles:
+                try:
+                    patterns.append(compile_regex(needle, case))
+                except re.error as exc:
+                    self._regex_error = str(exc)
+                    patterns = []
+                    break
+            if not patterns:
+                return lambda _line: False
+            if combine_all:
+                return lambda line: all(p.search(line) for p in patterns)
+            return lambda line: any(p.search(line) for p in patterns)
+        if mode == "fuzzy":
+            if combine_all:
+                return lambda line: all(fuzzy_match(n, line, case) for n in needles)
+            return lambda line: any(fuzzy_match(n, line, case) for n in needles)
+        if mode == "word":
+            flags = 0 if case else re.IGNORECASE
+            words = [re.compile(r"\b" + re.escape(n) + r"\b", flags) for n in needles]
+            if combine_all:
+                return lambda line: all(w.search(line) for w in words)
+            return lambda line: any(w.search(line) for w in words)
+        if case:
+            if combine_all:
+                return lambda line: all(n in line for n in needles)
+            return lambda line: any(n in line for n in needles)
+        lowered = [n.lower() for n in needles]
+        if combine_all:
+            return lambda line: all(n in line.lower() for n in lowered)
+        return lambda line: any(n in line.lower() for n in lowered)
+
+    def matcher(self) -> Callable[[str], bool]:
+        """The prepared predicate for what the panel currently asks for."""
+        key = self._scan_key()
+        if key != self._matcher_key or self._matcher_fn is None:
+            self._matcher_fn = self._build_matcher()
+            self._matcher_key = key
+        return self._matcher_fn
+
+    def _apply_regex_hint(self) -> None:
+        if self._regex_error:
+            self.regex_hint.setText(tr("search.badregex", err=self._regex_error))
+        else:
+            self.regex_hint.setText("")
+
     def _one_matches(self, needle: str, text: str) -> bool:
+        """One keyword against one line (kept for callers that probe a line)."""
         mode = self.match_mode()
         case = self.case_sensitive()
         if mode == "regex":
@@ -676,23 +812,88 @@ class SearchPanel(QWidget):
         return needle.lower() in text.lower()
 
     def match(self, text: str) -> int:
-        """Return the number of distinct keywords found (0 means no hit)."""
-        needles = self._needles()
-        if not needles:
+        """1 when ``text`` is a hit for the current query, otherwise 0.
+
+        The live print path (one line at a time) goes through here, so the
+        prepared matcher is reused; ``run_search()`` calls it directly instead of
+        once per line.
+        """
+        if not self._needles():
             return 0
-        self._regex_error = ""
-        found = sum(1 for needle in needles if self._one_matches(needle, text))
-        if self._regex_error:
-            self.regex_hint.setText(tr("search.badregex", err=self._regex_error))
-        else:
-            self.regex_hint.setText("")
-        if self.mode == "all":
-            return found if found == len(needles) else 0
-        return found
+        hit = self.matcher()(text)
+        self._apply_regex_hint()
+        return 1 if hit else 0
 
     # ---------------------------------------------------------------- results
+    def _refine_previous(self, needles: list[str], bounds) -> list[int] | None:
+        """Candidate line numbers from the previous scan, when that is exact.
+
+        Typing ``MAN=1`` one character at a time asks six questions, and each
+        answer is a subset of the previous one: a line containing ``MAN=`` also
+        contains ``MA``.  Filtering the previous hits is therefore *exactly* the
+        full answer (measured 99.6 ms over 195 k candidates instead of a 2 s
+        buffer walk, L-346).
+
+        Only sound where the containment really holds - ``plain`` and ``fuzzy``
+        - with a single needle, the same case / mode / time range, an unchanged
+        buffer, and a previous scan that was **not** cut off by ``MAX_HITS``
+        (a capped hit list no longer contains every match to filter).
+        """
+        scan = self._last_scan
+        if scan is None or len(needles) != 1 or scan["truncated"]:
+            return None
+        if scan["mode"] not in ("plain", "fuzzy"):
+            return None
+        if (scan["mode"], scan["case"], scan["bounds"]) != (
+                self.match_mode(), self.case_sensitive(), bounds):
+            return None
+        if scan["token"] != self._log_token():
+            return None
+        old, new = scan["needle"], needles[0]
+        if not scan["case"]:
+            old, new = old.lower(), new.lower()
+        if not new.startswith(old):
+            return None
+        return scan["candidates"]
+
+    def _log_token(self):
+        """Identity of the buffer the last scan saw (LogView bumps it)."""
+        if self._log is None:
+            return None
+        reader = getattr(self._log, "lines_serial", None)
+        return reader() if reader is not None else None
+
+    def _remember_scan(self, needles: list[str], candidates: list[int],
+                       hits: list[int], truncated: bool, bounds) -> None:
+        """Remember the passing lines, so the next keystroke can refine them.
+
+        ``candidates`` is *wider* than ``hits``: an all-hits list would be exact
+        only until the first typed character narrows the query by time, so both
+        are kept and only ``candidates`` is ever re-filtered (R-345).
+        """
+        self._last_scan = {
+            "needle": needles[0],
+            "mode": self.match_mode(),
+            "case": self.case_sensitive(),
+            "bounds": bounds,
+            "token": self._log_token(),
+            "truncated": truncated,
+            "candidates": candidates,
+            "hits": hits,
+        }
+
     def run_search(self) -> None:
-        """Search the whole log buffer (history + live tail)."""
+        """Search the whole log buffer (history + live tail).
+
+        Cost on a 100 MB buffer (840 k lines, measured L-346): the per-line
+        ``match()`` call 4815 ms, the ``line_stamps()`` walk 1096 ms and the two
+        buffer copies 990 ms added up to 4478 ms per run - once per keystroke.
+        Now the matcher is prepared once, the stamps are only walked when the
+        time filter is on, the line list comes from the view's cache, typing is
+        coalesced, and a plain substring search runs on the whole blob.
+        """
+        self._typing_timer.stop()
+        self._cancel_fill()
         self._tail_follow.set_enabled(False, jump=False)
         needles = self._needles()
         self._refresh_hint()
@@ -707,21 +908,80 @@ class SearchPanel(QWidget):
             self.regex_hint.setText(tr("search.time.invert"))
             self._refresh_full_hint()
             return
-        stamps = self._log.line_stamps()
+        matcher = self.matcher()
+        self._apply_regex_hint()
+        if self._regex_error:
+            # A broken pattern matches nothing; saying that once is enough.
+            self.clear_results()
+            self._remember_scan(needles, [], [], False, bounds)
+            self._refresh_full_hint()
+            return
+        # An unstamped line cannot be proven to be in range, so the walk is only
+        # paid for when a range is actually asked for (1096 ms at 840 k lines).
+        stamps = self._log.line_stamps() if bounds is not None else None
+        lines = self._log.line_texts()
+        candidates = self._refine_previous(needles, bounds)
+        if candidates is None:
+            candidates = self._scan_candidates(needles, lines, bounds, stamps)
         keep: list[tuple[int, str]] = []
-        for block, line in enumerate(self._log.line_texts()):
+        truncated = len(candidates) > MAX_HITS
+        limit = len(lines)
+        for block in candidates:
+            if block >= limit:
+                continue
+            line = lines[block]
             if not line:
                 continue
-            if not self.match(line):
+            if not matcher(line):
                 continue
             if bounds is not None and not self._in_range(stamps, block, bounds):
                 continue
             keep.append((block, line))
+            if len(keep) >= MAX_HITS:
+                # Without this cap typing one common letter built 195 k rows and
+                # the list itself became the freeze (measured L-346).
+                truncated = True
+                break
         self._show_hits(keep)
+        self._truncated = truncated
+        self._remember_scan(needles, candidates,
+                            [block for block, _line in keep], truncated, bounds)
+        self._refresh_count()
         if bounds is not None and not keep:
             self.regex_hint.setText(tr("search.time.none"))
         self.results.scrollToTop()
         self._refresh_full_hint()
+
+    def _scan_candidates(self, needles: list[str], lines: list[str],
+                         bounds, stamps) -> list[int]:
+        """Line numbers worth checking in detail, from one pass over the buffer.
+
+        A single ``plain`` needle is answered by the view's blob search: one
+        ``str.find`` walk plus a ``bisect`` per hit, 47 ms for 840 k lines where
+        the Python loop over every line costs 750 ms (L-346).  Everything else
+        is a small list and can afford the loop.
+        """
+        blob = getattr(self._log, "find_blocks", None)
+        if (blob is not None and len(needles) == 1
+                and self.match_mode() == "plain"):
+            # One extra hit asks "was this cut off", which decides whether the
+            # next keystroke may refine this list or has to rescan (§MAX_HITS).
+            found = blob(needles[0], self.case_sensitive(), MAX_HITS + 1)
+            if bounds is not None:
+                found = [block for block in found
+                         if self._in_range(stamps, block, bounds)]
+            return found
+        found: list[int] = []
+        match = self.matcher()      # resolved once, never per line (L-346)
+        for block, line in enumerate(lines):
+            if not line or not match(line):
+                continue
+            if bounds is not None and not self._in_range(stamps, block, bounds):
+                continue
+            found.append(block)
+            if len(found) > MAX_HITS:
+                break
+        return found
 
     def _show_hits(self, keep: list[tuple[int, str]]) -> None:
         """Put exactly ``keep`` in the result list, rebuilding only if it differs.
@@ -753,14 +1013,54 @@ class SearchPanel(QWidget):
         follow = self._tail_follow
         follow.begin_update()
         try:
-            for block, line in keep:
+            for block, line in keep[:FILL_FIRST]:
                 self._append_row(block, line)
+            if len(keep) > FILL_FIRST:
+                # The rest arrives in slices; ``hits`` keeps counting the real
+                # total, so the badge is right immediately (R-345).
+                self._fill_queue = deque(keep[FILL_FIRST:])
+                self.hits += len(self._fill_queue)
+                self._fill_timer.start()
         finally:
             self._batching = False
             follow.end_update()
             # One grid pin for the whole batch, and only if a row widened it.
             self._apply_grid()
             self._refresh_count()
+
+    def _fill_step(self) -> None:
+        """Append the next slice of pending rows within one frame budget."""
+        queue = self._fill_queue
+        if not queue:
+            return
+        follow = self._tail_follow
+        follow.begin_update()
+        try:
+            deadline = time.perf_counter() + FILL_BUDGET_MS / 1000.0
+            self._batching = True
+            try:
+                while queue and time.perf_counter() < deadline:
+                    block, line = queue.popleft()
+                    self._append_row(block, line)
+                    self.hits -= 1          # counted with the whole list already
+            finally:
+                self._batching = False
+                self._apply_grid()
+        finally:
+            follow.end_update()
+        if queue:
+            self._fill_timer.start()
+        else:
+            self._refresh_count()
+
+    def _cancel_fill(self) -> None:
+        """Drop rows still waiting to be appended (a new search owns the list).
+
+        Without this a query typed over an unfinished one would append the *old*
+        rows into the *new* list.
+        """
+        self._fill_timer.stop()
+        self._fill_queue.clear()
 
     # ------------------------------------------------------------ time filter
     def time_filter_on(self) -> bool:
@@ -910,7 +1210,8 @@ class SearchPanel(QWidget):
 
     def _refresh_count(self) -> None:
         """Show the hit count (``20000+`` once the cap is reached)."""
-        self.count.setText(f"{MAX_HITS}+" if self.hits >= MAX_HITS else str(self.hits))
+        capped = self._truncated or self.hits >= MAX_HITS
+        self.count.setText(f"{MAX_HITS}+" if capped else str(self.hits))
         self.count.setVisible(self.hits > 0)
 
     # ------------------------------------------------------- back to newest
@@ -935,7 +1236,9 @@ class SearchPanel(QWidget):
             self.hitActivated.emit(block)
 
     def clear_results(self) -> None:
+        self._cancel_fill()
         self.hits = 0
+        self._truncated = False
         with self._tail_follow.updating():
             self.results.clear()
         # The widest row is gone, so the pinned width must go with it (R-158).
@@ -946,6 +1249,9 @@ class SearchPanel(QWidget):
 
     def clear_all(self) -> None:
         """Drop keywords and results (used on log clear)."""
+        self._typing_timer.stop()
+        self._cancel_fill()
+        self._last_scan = None
         self.keywords.clear()
         self.input.clear()
         self._rebuild_chips()
@@ -982,6 +1288,7 @@ class SearchPanel(QWidget):
         # row would relayout the list thousands of times (R-158).
         # ``apply_font`` also runs from ``__init__`` before ``_tail_follow``
         # exists, hence the ``getattr`` instead of a ``with`` block here.
+        self._cell_cache = None
         follow = getattr(self, "_tail_follow", None)
         if follow is not None:
             follow.begin_update()

@@ -6,6 +6,13 @@ Keep the newest ~40 rows live; move older blocks to `archive/worklog-YYYY.md`.
 
 | When | Area | What changed | Status |
 | --- | --- | --- | --- |
+| 12-01 | ui | 常亮开关全窗口同步：`state/awake.json` 每 pid 一份 claim（R-346 / L-348） | done |
+| 12-01 | ui | 常亮提示改为「关掉开关但屏幕仍不息屏」才说明，并改写文案（R-346 / L-348） | done |
+| 12-01 | build | 核心插件装入 `OmniCOM.pyz`，启动自愈修复 1.1.5 升级丢插件（R-347 / L-349） | done |
+| 12-01 | ui | 其它窗口/升级改动插件集合时自动刷新页签（`state/plugins.stamp`） | done |
+| 11-30 | ui | 90 MB 日志逐字搜索不再每键全量重扫；命中封顶后分帧填充（R-345 / L-346） | done |
+| 11-30 | ui | 顶部栏新增 CLI 占用提示条，锁文件旁写 pid 供窗口识别（R-345 / L-347） | done |
+| 11-30 | build | 修好 `acceptance_test.py` R-342 里 `str / str` 的 TypeError（验收套件此前在第一个 requirement 前就崩） | done |
 | 11-27 | ui | 导入扩展命令时同样命令直接跳过（正文+HEX 为身份） | done |
 | 11-27 | build | GUI 自测 quitOnLastWindowClosed 导致只跑 43/150 步却报 PASSED；已修，暴露 37 项既有失败 | open |
 | 11-25 | ui | 左栏顺序对调：窗口节移到数据记录之上（清除窗口/保存日志在上，开始记录/打开目录/清空记录在下） | done |
@@ -19,7 +26,6 @@ Keep the newest ~40 rows live; move older blocks to `archive/worklog-YYYY.md`.
 | 11-24 | chart | 记录 chart 1.1.5 重发结果 (R-341) | done |
 | 11-24 | chart | 修复数据来源选择框悬停背景变黑 (R-341) | done |
 | 11-24 | chart | 记录 chart 1.1.5 发布结果与 BOM/CRLF 经验 (R-336) | done |
-| 11-24 | chart | 关闭绘制层自动抽点，历史区间逐点保持原样 (R-336 / chart 1.1.5) | done |
 | 11-24 | docs | 记录 v1.1.7 第五次重发的资产与发布教训 | done |
 | 11-24 | chart | 刷新 chart 1.1.4 目录哈希，并让发布脚本按内容判定是否重传 | done |
 | 11-24 | chart | 满缓存波形抖动改用 minmax、框选整组拖动、清空数据与清空看板归位 | done |
@@ -34,8 +40,6 @@ Keep the newest ~40 rows live; move older blocks to `archive/worklog-YYYY.md`.
 | 11-23 | core | 修复帮助菜单显示键名与停用插件无法恢复，重发 1.1.7 | done |
 | 11-20 | docs | 记录 1.1.7 发布结果与插件解耦台账 | done |
 | 11-20 | core | 插件与宿主彻底解耦，发布 1.1.7 | done |
-| 11-19 | docs | 记录 v1.1.6 已发布与最终验证结果 | done |
-| 11-19 | docs | 1.1.6 补记终端网格尺寸根因与按键丢弃修复 | done |
 
 Archived: nothing yet (this file was created 2026-11-25 from `git log`, so
 the 24 most recent commits are the starting window).

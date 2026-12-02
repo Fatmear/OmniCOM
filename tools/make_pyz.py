@@ -42,6 +42,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 NAME = "OmniCOM"
+#: Core plugins that must also work from a bundle whose ``plugins/`` folder was
+#: lost (R-347).  Kept in sync with ``omnicom.plugins.CORE_PLUGINS``.
+CORE_PLUGINS = ("terminal", "transfer")
 LAUNCHER = """@echo off
 rem OmniCOM launcher (no exe on purpose - see R-019 / R-083).
 rem Double-click this, or point a desktop shortcut at it.
@@ -88,6 +91,16 @@ def build(target: Path, *, stubs_only: bool = False) -> Path:
 
     for source in ("omnicom",):
         shutil.copytree(ROOT / source, staging / source,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    # The two core plugins travel **inside** the archive (R-347): a bundle that
+    # lost ``plugins/`` (a 1.1.5-era upgrade skipped the folder outright, L-347)
+    # can then repair itself on the next launch, from the one artifact that is
+    # certainly there - the archive that is running.
+    for name in CORE_PLUGINS:
+        origin = ROOT / "plugins" / name
+        if not (origin / "plugin.json").is_file():
+            raise SystemExit(f"missing core plugin for the archive: {origin}")
+        shutil.copytree(origin, staging / "_coreplugins" / name,
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     (staging / "__main__.py").write_text(MAIN, encoding="utf-8")
     compileall.compile_dir(staging, quiet=1, force=True)

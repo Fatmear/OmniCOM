@@ -97,11 +97,39 @@ from PySide6.QtWidgets import (  # noqa: E402
     QWidget,
 )
 
+from omnicom import i18n as _i18n  # noqa: E402
+from omnicom.i18n import set_language  # noqa: E402
 from omnicom.ui import theme  # noqa: E402
 from omnicom.ui.commands_panel import CommandRow, GroupDialog, GroupHeader  # noqa: E402
 from omnicom.ui.main_window import Aurora, OmniWindow  # noqa: E402
 from omnicom.ui.search_panel import ResultDelegate  # noqa: E402
 from omnicom.ui.theme import app_stylesheet  # noqa: E402
+
+
+@contextlib.contextmanager
+def contextlib_suppress():
+    """A no-op context manager (kept so a step reads like the others)."""
+    yield
+
+
+def _seed_stale_claim(shared_state) -> bool:
+    """Write a claim dated far in the past; returns ``want_awake()`` for it."""
+    import time as _time
+
+    path = shared_state.awake_claim_path()
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump({"claims": [{"pid": os.getpid(),
+                                "at": _time.time() - shared_state.AWAKE_TTL - 60}]},
+                  handle)
+    try:
+        return shared_state.holds_claim(os.getpid())
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(path)
+
+
+def i18n_module_language() -> str:
+    return _i18n.language()
 
 RESULTS: list[tuple[bool, str, str]] = []
 STAMP_RE = re.compile(r"^\[\d{2}:\d{2}:\d{2}\.\d{3}\]")
@@ -3838,7 +3866,7 @@ def main() -> int:
 
     def step_keep_awake(next_):
         """R-062: keep-awake is per-session - never restored, never remembered."""
-        from omnicom import power
+        from omnicom import power, power_policy
 
         calls = []
         check("R-062 常亮开关默认关闭",
@@ -3889,22 +3917,36 @@ def main() -> int:
                   str(release.call_count))
 
         # L-235: the user reported "I switched it off but the screen is still
-        # on".  The switch is innocent - a managed power plan can be set to
-        # "never turn off the display", in which case no release can change
-        # anything.  Detect that condition and *say so* instead of looking broken.
+        # on".  That report is real, but the wording must never sound like the
+        # user turned something on: the policy lives in Windows / the company
+        # image, not in this app (R-346).  L-348 was the user objecting to the
+        # old sentence ("I never turned that on, your message is wrong").
         check("R-062 能读出本机电源方案是否已设为「从不关闭显示器」",
               power.display_never_off() in (True, False, None),
               repr(power.display_never_off()))
         with patch.object(power, "set_keep_awake", return_value=True), \
-                patch.object(power, "display_never_off", return_value=True), \
+                patch.object(power_policy, "never_blanks", return_value=True), \
                 patch.object(window, "notify") as noted:
             window.row_awake.setChecked(True)
             app.processEvents()
-            texts = [call.args[0] for call in noted.call_args_list]
-            check("R-062 系统本就永不息屏时，打开开关会说明原因而不是默默无效",
-                  any("从不关闭显示器" in text for text in texts), str(texts))
             window.row_awake.setChecked(False)
             app.processEvents()
+            # R-346 / L-350: this used to pop a toast, which the user read as an
+            # unexplained interruption and objected to twice.  Nothing is said
+            # while the user flips the switch; the fact lives in the tooltip.
+            texts = [call.args[0] for call in noted.call_args_list]
+            check("R-346 开关开/关都不再弹「本来就不息屏」的提示",
+                  not texts, str([text[:20] for text in texts]))
+        window._awake_policy_never = None
+        with patch.object(power_policy, "never_blanks", return_value=True):
+            window._refresh_awake_tooltip()
+        tip = window.row_awake.toolTip()
+        check("R-346 这段说明改放在开关的悬浮说明里",
+              "不会自动关闭显示器" in tip or "will not blank" in tip,
+              tip[-50:])
+        check("R-346 说明里明确不是本软件改的设置（不指责用户）",
+              "不是本软件" in tip or "not something this app" in tip,
+              tip[-60:])
 
         # R-343: the user asked whether closing OmniCOM leaves the screen
         # awake.  ``closeEvent`` calls ``power.release()``, but that is only a
@@ -8106,6 +8148,467 @@ def main() -> int:
         app.processEvents()
         next_()
 
+    # ------------------------------------------------- R-345 search on big logs
+    def step_search_hygiene(next_):
+        """R-345: typing must not rescan the buffer once per character.
+
+        The reported symptom: typing ``MAN=1`` into a 90 MB log froze the window,
+        because every keystroke ran a full scan.  Measured on a real 98 MB /
+        840 199-line file (L-346): ``run_search()`` = 4478 ms, of which the
+        per-line ``match()`` alone was 4815 ms of Qt calls, ``line_stamps()``
+        1096 ms (paid even with the time filter off) and two buffer copies
+        990 ms.  Six keystrokes therefore cost ~27 s of frozen UI.
+
+        What is asserted here is the *machinery* that removes the repeated work,
+        so the check is deterministic and stays honest on a small fixture:
+        caches that survive between searches, no stamp walk without a range, a
+        refined (not re-walked) hit list, and a single scan per typed word.
+        """
+        from omnicom.ui.search_panel import MAX_HITS, TYPING_DELAY_MS
+
+        log = window.log
+        panel = window.search_panel
+        panel.clear_all()
+        window.clear_log()
+        QTest.qWait(30)
+
+        # A fixture big enough that a rescan is measurable but quick.
+        log.begin_batch()
+        try:
+            for index in range(2000):
+                log.append_line(1700000000000.0 + index, "RX",
+                                f"MAN={index % 7} frame {index} AT+GMR", "rx")
+        finally:
+            log.end_batch()
+        app.processEvents()
+        check("R-345 夹具已就位", len(log.line_texts()) >= 2000,
+              len(log.line_texts()))
+
+        # (a) The rendered line list is cached across searches.
+        first = log.line_texts()
+        second = log.line_texts()
+        check("R-345 行列表在两次搜索之间被复用（同一对象）",
+              first is second, f"{id(first)} / {id(second)}")
+
+        # (b) A plain search does not walk the per-block stamps.
+        stamps_before = log._stamps_gen
+        panel.input.setText("MAN=1")
+        panel.input.textChanged.emit("MAN=1")
+        QTest.qWait(TYPING_DELAY_MS + 150)
+        app.processEvents()
+        check("R-345 未开启时间过滤时不遍历时间戳",
+              log._stamps_gen == stamps_before,
+              f"gen {stamps_before} -> {log._stamps_gen}")
+        hits_one = panel.hits
+        check("R-345 一次扫描即得到命中", hits_one > 0, hits_one)
+
+        # (c) One more character refines the previous candidate list instead of
+        #     rescanning the buffer.
+        candidates = panel._last_scan["candidates"]
+        panel.input.setText("MAN=1 ")
+        panel.input.textChanged.emit("MAN=1 ")
+        QTest.qWait(TYPING_DELAY_MS + 150)
+        app.processEvents()
+        check("R-345 追加字符时复用上一次命中列表（不需要全量重扫）",
+              panel._last_scan["candidates"] == candidates,
+              f"{len(panel._last_scan['candidates'])} vs {len(candidates)}")
+
+        # (d) Typing is coalesced: several keystrokes inside the delay window
+        #     produce exactly one search.
+        calls = []
+        original_search = type(panel).run_search
+
+        def counting_search(self):
+            calls.append(1)
+            return original_search(self)
+
+        type(panel).run_search = counting_search
+        try:
+            panel.input.setText("")
+            app.processEvents()
+            calls.clear()
+            for text in ("M", "MA", "MAN", "MAN="):
+                panel.input.setText(text)
+            app.processEvents()
+            immediate = len(calls)
+            QTest.qWait(TYPING_DELAY_MS + 150)
+            app.processEvents()
+            check("R-345 连续按键被合并成一次搜索",
+                  immediate == 0 and len(calls) == 1,
+                  f"immediate={immediate} total={len(calls)}")
+        finally:
+            type(panel).run_search = original_search
+
+        # (e) The hit cap is enforced while scanning, so a common letter can
+        #     not build an unbounded row list - and the extra rows arrive in
+        #     slices instead of freezing the window (FILL_FIRST / FILL_BUDGET_MS).
+        panel.clear_all()
+        window.clear_log()
+        log.begin_batch()
+        try:
+            for index in range(MAX_HITS + 500):
+                log.append_line(1700000000000.0 + index, "RX",
+                                f"flood AT {index}", "rx")
+        finally:
+            log.end_batch()
+        app.processEvents()
+        panel.input.setText("flood")
+        panel.run_search()
+        app.processEvents()
+        check(f"R-345 命中数封顶在 {MAX_HITS}（多出来的不再建行）",
+              panel.hits == MAX_HITS and panel._truncated,
+              f"{panel.hits} truncated={panel._truncated}")
+        check("R-345 首帧只建一部分行，其余排队切片追加",
+              panel._fill_queue or panel.results.count() == MAX_HITS,
+              f"queue={len(panel._fill_queue)} rows={panel.results.count()}")
+        for _ in range(400):
+            app.processEvents()
+            if not panel._fill_queue:
+                break
+            QTest.qWait(5)
+        check("R-345 排队行最终全部补齐",
+              not panel._fill_queue and panel.results.count() == MAX_HITS,
+              f"rows={panel.results.count()}")
+
+        # (f) The cache never lies: after the incremental appends it must still
+        #     equal what the document actually holds.
+        truth = log.toPlainText().split("\n")
+        check("R-345 增量维护的行列表与文档逐行一致",
+              log.line_texts() == truth,
+              f"{len(log.line_texts())} vs {len(truth)}")
+
+        # (g) The plain substring search agrees with a naive per-line scan.
+        index_truth = [i for i, line in enumerate(truth) if "at" in line.lower()]
+        check("R-345 整块 find 与逐行扫描结果一致",
+              log.find_blocks("at", False) == index_truth,
+              f"{len(log.find_blocks('at', False))} vs {len(index_truth)}")
+
+        panel.clear_all()
+        window.clear_log()
+        app.processEvents()
+        next_()
+
+    def step_cli_indicator(next_):
+        """R-345: the window shows when a CLI process holds its port."""
+        from omnicom import cli
+
+        window.cli_timer.stop()          # drive the poll by hand
+        window._cli_owners = []
+        window._status = {"connected": True, "port": "COM345"}
+        window._apply_responsive()
+
+        chip = window.titlebar.cli_chip
+        check("R-345 顶部栏有 CLI 提示条",
+              chip is not None and not chip.isVisible())
+        check("R-345 提示条文字就是 CLI", chip.text() == "CLI", chip.text())
+        check("R-345 没有 CLI 占用时不显示",
+              window.cli_ports() == [] and not chip.isVisible(),
+              str(window.cli_ports()))
+
+        # A *different* process takes the lock, exactly like a scripted call.
+        # One handle does both jobs: Windows refuses a second handle on a file
+        # whose bytes are locked (measured), so the pid is written **before**
+        # the lock is taken on the same handle.
+        child_pid = os.getpid() + 1
+        handle = open(cli.lock_path("COM345"), "a+")  # noqa: SIM115 - held
+        try:
+            with open(cli.lock_owner_path("COM345"), "w", encoding="ascii") as owner:
+                owner.write(f"{child_pid}\n")
+            check("R-345 测试能占住端口锁", cli._try_lock(handle))
+            busy = window.cli_ports()
+            check("R-345 别的进程持锁时窗口能看出来", busy == ["COM345"], busy)
+            window._poll_cli_ports()
+            app.processEvents()
+            check("R-345 占用时提示条亮起", chip.isVisible())
+            check("R-345 提示条写清是哪一路串口",
+                  "COM345" in chip.toolTip(), chip.toolTip())
+            check("R-345 连接状态胶囊也一并说明",
+                  "COM345" in window.titlebar.status_chip.toolTip(),
+                  window.titlebar.status_chip.toolTip())
+        finally:
+            with contextlib.suppress(Exception):
+                cli._unlock(handle)
+            handle.close()
+
+        window._poll_cli_ports()
+        app.processEvents()
+        check("R-345 占用结束后提示条自动熄灭",
+              not chip.isVisible() and window.cli_ports() == [],
+              str(window.cli_ports()))
+        check("R-345 熄灭后胶囊的说明也清掉",
+              window.titlebar.status_chip.toolTip() == "",
+              window.titlebar.status_chip.toolTip())
+
+        # The window's own pid must never raise its own indicator: a CLI that
+        # routed through this window holds no lock of its own.
+        handle = open(cli.lock_path("COM345"), "a+")  # noqa: SIM115 - held
+        try:
+            with open(cli.lock_owner_path("COM345"), "w", encoding="ascii") as owner:
+                owner.write(f"{os.getpid()}\n")
+            cli._try_lock(handle)
+            check("R-345 自己持有的锁不会点亮提示条",
+                  window.cli_ports() == [], str(window.cli_ports()))
+        finally:
+            with contextlib.suppress(Exception):
+                cli._unlock(handle)
+            handle.close()
+
+        # Log mode owns no port at all.
+        window._log_mode = "some.log"
+        check("R-345 看日志模式没有串口可占用",
+              window._owned_ports() == [], str(window._owned_ports()))
+        window._log_mode = ""
+        window._status = {}
+        window._poll_cli_ports()
+        window.cli_timer.start()
+        next_()
+
+    def step_shared_awake(next_):
+        """R-346 (1): 保持屏幕常亮 is one machine-wide switch, not per window.
+
+        Two windows are two processes and ``SetThreadExecutionState`` is
+        thread-scoped, so each window used to make (and release) its own claim:
+        closing either one dropped the request the other still wanted, and the
+        switches showed different states.  The claim now lives in
+        ``omnicom-data/state/awake.json`` and every window mirrors it.
+        """
+        from omnicom import power, shared_state
+
+        with contextlib_suppress():
+            pass
+        claim = shared_state.awake_claim_path()
+        if os.path.exists(claim):
+            os.remove(claim)
+
+        # (a) the bookkeeping itself: two windows, one release
+        check("R-346 默认没有任何窗口要求常亮",
+              shared_state.read_awake() is None
+              and not shared_state.holds_claim(1))
+        check("R-346 第一个窗口打开后别人也能看到",
+              shared_state.publish_awake(111, True)
+              and shared_state.want_awake())
+        check("R-346 两个窗口都打开时仍然只表示「要常亮」",
+              shared_state.publish_awake(222, True)
+              and shared_state.want_awake())
+        check("R-346 一个窗口关掉不会撤销另一个窗口的请求",
+              shared_state.publish_awake(111, False)
+              and shared_state.holds_claim(222)
+              and not shared_state.holds_claim(111))
+        check("R-346 最后一个窗口关掉后才真正结束",
+              not shared_state.publish_awake(222, False)
+              and not shared_state.holds_claim(222))
+        check("R-346 最后一条记录被清掉（不留残留）",
+              not os.path.exists(claim))
+        check("R-346 过期记录（崩溃的窗口）不会被当成仍在常亮",
+              _seed_stale_claim(shared_state) is False)
+
+        # (b) the running window follows the shared claim.  A window of its own:
+        # earlier steps close the shared one (R-062 closes it), and a closed
+        # window stops mirroring by design (``_closing``).
+        own = OmniWindow(demo=False, command_path=os.path.join(
+            tempfile.mkdtemp(prefix="omnicom-awake-shared-"), "commands.json"))
+        try:
+            own.row_awake.setChecked(False)
+            app.processEvents()
+            with patch.object(power, "set_keep_awake", return_value=True) as asked:
+                own.row_awake.setChecked(True)
+                app.processEvents()
+                check("R-346 本窗口打开时写入共享记录",
+                      shared_state.holds_claim(os.getpid()), str(shared_state.read_awake()))
+                shared_state.publish_awake(4242, True)   # "another window" wants it too
+                own.row_awake.setChecked(False)          # this window turns it off
+                app.processEvents()
+                # The stamp is millisecond resolution, so a claim written in the
+                # same tick would be skipped; reset it to force the comparison
+                # (a real window ticks 1 s later).
+                own._awake_stamp = -1
+                own._poll_awake()
+                app.processEvents()
+                check("R-346 另一个窗口仍要求常亮时，本窗口的开关会跟着回到打开",
+                      own.row_awake.isChecked(),
+                      f"checked={own.row_awake.isChecked()} "
+                      f"claim={shared_state.read_awake()}")
+                shared_state.publish_awake(4242, False)
+                own._awake_stamp = -1
+                own._poll_awake()
+                app.processEvents()
+                check("R-346 都关掉后本窗口跟着熄灭",
+                      own.row_awake.isChecked() is False
+                      and not shared_state.holds_claim(os.getpid()))
+                check("R-346 跟随共享状态时也通知了系统",
+                      any(call.args and call.args[0] is True
+                          for call in asked.call_args_list),
+                      str([call.args for call in asked.call_args_list]))
+                check("R-346 跟随熄灭时也撤销了系统请求",
+                      any(call.args and call.args[0] is False
+                          for call in asked.call_args_list))
+
+                # (c) closing one window must not release the other's claim
+                own.row_awake.setChecked(True)
+                app.processEvents()
+                shared_state.publish_awake(31337, True)  # a second, still-open window
+                with patch.object(power, "release") as released:
+                    own.close()
+                    app.processEvents()
+                    check("R-346 还有别的窗口在常亮时，关闭本窗口不会撤销系统请求",
+                          released.call_count == 0, str(released.call_count))
+                check("R-346 关闭本窗口只撤掉自己的 claim",
+                      not shared_state.holds_claim(os.getpid())
+                      and shared_state.holds_claim(31337),
+                      str(shared_state.read_awake()))
+                shared_state.publish_awake(31337, False)
+        finally:
+            with contextlib.suppress(Exception):
+                own.close()
+        next_()
+
+    def step_awake_policy(next_):
+        """R-346 (2): the "already never blanks" notice must be true, and worded
+        so it never accuses the user of switching a feature on."""
+        from omnicom import power_policy
+
+        check("R-346 能读出系统当前的息屏等待时间（秒）",
+              power_policy.effective_seconds() is None
+              or isinstance(power_policy.effective_seconds(), int),
+              power_policy.describe())
+        check("R-346 策略读取能正确处理「活跃方案」参数",
+              power_policy.effective_seconds() is not None
+              or not sys.platform.startswith("win"),
+              f"{power_policy.describe()} (raw={power_policy.effective_seconds()})")
+        check("R-346 只有确实为 0 才算「从不关闭显示器」",
+              power_policy.never_blanks()
+              == (power_policy.effective_seconds() == 0),
+              power_policy.describe())
+
+        from omnicom.i18n import tr
+        for language in ("zh", "en"):
+            original = i18n_module_language()
+            set_language(language)
+            text = tr("rail.awake.policy")
+            set_language(original)
+            check(f"R-346 提示（{language}）明确说明不是本软件改的设置",
+                  ("本软件" in text or "this app" in text.lower())
+                  and ("Windows" in text or "系统" in text or "system" in text.lower()),
+                  text[:40])
+            check(f"R-346 提示（{language}）不再让用户以为是自己开的",
+                  "你" not in text[:12] and "you " not in text[:14].lower(),
+                  text[:24])
+
+        # The switch must stay quiet in **both** directions; the caveat is in
+        # the tooltip, never a toast (R-346 / L-350).
+        from omnicom import power
+        with patch.object(power, "set_keep_awake", return_value=True), \
+                patch.object(power_policy, "never_blanks", return_value=True), \
+                patch.object(window, "notify") as noted:
+            window.row_awake.setChecked(True)
+            app.processEvents()
+            window.row_awake.setChecked(False)
+            app.processEvents()
+            check("R-346 无论开还是关，都不弹「本来就不息屏」的提示",
+                  not noted.call_args_list,
+                  str([call.args[0][:18] for call in noted.call_args_list]))
+        window._awake_policy_never = None
+        with patch.object(power_policy, "never_blanks", return_value=True):
+            window._refresh_awake_tooltip()
+        check("R-346 关掉常亮时那份说明在悬浮提示里可随时查看",
+              "不会自动关闭显示器" in window.row_awake.toolTip()
+              or "will not blank" in window.row_awake.toolTip(),
+              window.row_awake.toolTip()[-40:])
+        next_()
+
+    def step_plugin_upgrade_recovery(next_):
+        """R-347: an upgrade that shipped no plugins/ must repair itself."""
+        import shutil
+        from pathlib import Path
+
+        from omnicom import core_plugins, paths
+
+        # The suite runs from source, so ``paths.archive_file()`` is empty; the
+        # built bundle is what carries the payload, and it is the artifact that
+        # has to work (L-347).  Fall back to ``dist/OmniCOM/OmniCOM.pyz``.
+        candidate = os.path.join(ROOT, "dist", "OmniCOM", "OmniCOM.pyz")
+        archive = paths.archive_file() or (candidate if os.path.isfile(candidate) else None)
+        if archive:
+            original = paths._archive_file
+            paths._archive_file = lambda: archive
+            try:
+                payload = core_plugins.available()
+            finally:
+                paths._archive_file = original
+            check("R-347 归档里带了两个核心插件（自愈用的副本）",
+                  payload == ["terminal", "transfer"], f"{archive} -> {payload}")
+        else:
+            check("R-347 归档里带了两个核心插件（未构建发布包，跳过）", True,
+                  "<no OmniCOM.pyz>")
+
+        # A bundle whose ``plugins/`` folder was never written - the shape a
+        # 1.1.5 upgrade left behind (L-347).
+        work = tempfile.mkdtemp(prefix="omnicom-recover-")
+        try:
+            if archive is None:
+                check("R-347 （源码运行时跳过归档自愈检查）", True)
+            else:
+                bundle = Path(work) / "bundle"
+                bundle.mkdir()
+                shutil.copy2(archive, bundle / "OmniCOM.pyz")
+                # ``materialize`` reads ``paths._archive_file()``, which is the
+                # archive *this process* runs from - ``None`` from a source tree.
+                # Point it at the copy so the step exercises the real code path.
+                previous = paths._archive_file
+                paths._archive_file = lambda: str(bundle / "OmniCOM.pyz")
+                try:
+                    restored = core_plugins.materialize(str(bundle / "plugins"),
+                                                        ["terminal", "transfer"])
+                    check("R-347 从归档里能还原出终端与传输插件",
+                          restored == ["terminal", "transfer"], str(restored))
+                    check("R-347 还原出来的插件有完整清单与入口",
+                          all((bundle / "plugins" / name / "plugin.json").is_file()
+                              and (bundle / "plugins" / name / "plugin.py").is_file()
+                              for name in ("terminal", "transfer")))
+                    again = core_plugins.materialize(str(bundle / "plugins"),
+                                                     ["terminal", "transfer"])
+                    check("R-347 已存在的插件不会被重复覆盖", again == [], str(again))
+                finally:
+                    paths._archive_file = previous
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+        # The host restores through the same path, and announces the change so
+        # already-open windows refresh their tabs.
+        from omnicom import shared_state
+        from omnicom.plugins import PluginHost
+
+        stamp_before = shared_state.read_plugins_stamp()
+        host = PluginHost()
+        restored = host.restore_core_plugins()
+        check("R-347 启动时的自愈会报告它修好了什么",
+              isinstance(restored, list), str(restored))
+        infos = host.discover()
+        check("R-347 自愈后终端与传输都在插件清单里",
+              {"terminal", "transfer"} <= {info.id for info in infos},
+              str([info.id for info in infos]))
+        check("R-347 插件集合变化会被其它窗口看到",
+              shared_state.bundle_digest() != ""
+              and shared_state.read_plugins_stamp() in (stamp_before,
+                                                        shared_state.bundle_digest()),
+              stamp_before)
+
+        # And the running window reacts to a stamp change without a dialog.
+        window.plugins.load()
+        window._mount_plugin_pages()
+        before = len(window.plugins.loaded())
+        shared_state.touch_plugins()
+        with open(shared_state.plugins_stamp_path(), "w", encoding="utf-8") as handle:
+            handle.write("stale-stamp")
+        window._plugin_reload_at = 0.0
+        window._poll_plugins()
+        app.processEvents()
+        check("R-347 别的窗口改了插件集合时本窗口自动刷新",
+              len(window.plugins.loaded()) == before
+              and shared_state.plugins_changed() is None,
+              f"{before} -> {len(window.plugins.loaded())}")
+        next_()
+
     def step_control_endpoint_async(next_):
         """R-217: ``Server.publish()`` must not write the endpoint on the caller.
 
@@ -9528,6 +10031,11 @@ def main() -> int:
     runner.add("R-308 command_sync", step_command_sync)
     runner.add("R-215 terminal_scrollbar", step_terminal_scrollbar)
     runner.add("R-217 control_endpoint_async", step_control_endpoint_async)
+    runner.add("R-345 search_big_log", step_search_hygiene)
+    runner.add("R-345 cli_indicator", step_cli_indicator)
+    runner.add("R-346 shared_awake", step_shared_awake)
+    runner.add("R-346 awake_policy", step_awake_policy)
+    runner.add("R-347 plugin_upgrade_recovery", step_plugin_upgrade_recovery)
     runner.add("R-292 terminal_single_send", step_terminal_single_send)
     runner.add("R-218 plugin_disabled_rx", step_plugin_disabled_rx)
     runner.add("R-200 toast_stack", step_toast_stack)

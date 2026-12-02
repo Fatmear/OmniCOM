@@ -22,6 +22,24 @@ def archive_dir() -> str | None:
     return None
 
 
+def archive_file() -> str | None:
+    """The archive we are running from (``…/OmniCOM.pyz``), else ``None``.
+
+    ``archive_dir()`` answers the folder beside it, which is what resources
+    need; the core-plugin payload lives **inside** the archive, so that code
+    needs the file itself (R-347).
+    """
+    for entry in sys.path:
+        lowered = str(entry).lower()
+        if lowered.endswith((".pyz", ".zip")) and os.path.isfile(entry):
+            return os.path.abspath(entry)
+    return None
+
+
+#: Kept private in earlier releases; ``core_plugins`` reads it through this name.
+_archive_file = archive_file
+
+
 def app_dir() -> str:
     """Folder that holds the code: exe dir, archive dir, or the repo root."""
     if getattr(sys, "frozen", False):

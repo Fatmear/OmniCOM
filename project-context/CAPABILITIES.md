@@ -23,6 +23,11 @@ Every non-`working` row cites a requirement or ledger id.
 | Auto port detection and auto reconnect | partial | reconnect logic exists; a real unplug test is still missing | L-002 |
 | Millisecond timestamps, HEX view, invisible-character display | working | incl. timestamp on an unfilled HEX tail line | R-201/R-203 |
 | Open a log file for read-only review and lock the port | working | replay + follow; estimated time axis is labelled as estimated | R-309/R-331 |
+| Search stays interactive on a ~100 MB / live log | working | typing coalesced, matcher built once, hits refined instead of rescanned; 5 keystrokes total 0.6-0.8 s on a real 98 MB file (was ~27 s) | R-345 |
+| Title bar shows when a CLI process holds this window's port | working | violet `CLI` chip; own pid and log mode never raise it | R-345 |
+| Keep-screen-awake is one machine-wide switch | working | `omnicom-data/state/awake.json` holds per-pid claims; every window mirrors it, the OS request is released only when the last claim goes | R-346 |
+| "Already never blanks" notice is true and blameless | working | read through the active power scheme (`PowerReadACValueIndex` with the GUID); shown only when switching **off** | R-346 |
+| An upgrade that lost `plugins/` repairs itself | working | core plugins travel inside `OmniCOM.pyz`; start-up restores them | R-347 |
 | Live chart replay from a log | partial | continuation lines of a wrapped frame are still dropped | R-331 |
 
 ## Terminal (plugin)

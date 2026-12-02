@@ -435,6 +435,10 @@ class PluginHost(QObject):
     def has_service(self, name: str) -> bool:
         return name in self._services
 
+    def busy_reloading(self) -> bool:
+        """True while a load is in progress (a poll must not start a second)."""
+        return bool(getattr(self, "_loading", False))
+
     def _register_service(self, plugin_id: str, name: str, factory) -> None:
         self._services[name] = factory
         self._service_owner[name] = plugin_id
@@ -495,26 +499,34 @@ class PluginHost(QObject):
 
         ``terminal`` and ``transfer`` ship **inside** the program (R-293); the
         host has fixed tabs for them and nothing else provides those pages.  An
-        install can still lose them - an unpacked 1.1.6-era copy, a partial
-        copy, a folder deleted by hand - and the user then simply has no
-        console and no transfer page, with no way to get them from the store
-        (they are not store plugins, R-174).
+        install can still lose them - an unpacked 1.1.5-era copy (whose updater
+        skipped ``plugins/`` outright, L-347), a partial copy, a folder deleted
+        by hand - and the user then has no console page, no transfer page and an
+        empty plugin store, with no way out: they are not store plugins (R-174).
 
-        Restoring is safe because the bundled copy is the authority for these
-        two ids and they are never user-edited in place: a folder that exists
-        is left untouched (the user may have disabled it, which is a *state*,
-        not a missing file), and ``plugin-data/<id>`` is never touched.
+        There are therefore **two** sources, tried in order:
+
+        1. ``plugins/<id>`` in the program folder (what a healthy bundle has);
+        2. the payload carried *inside* ``OmniCOM.pyz`` (``R-347``) - the one
+           artifact that is certain to be present, because it is what runs.
+
+        Restoring is safe because those two ids are never user-edited in place:
+        a folder that exists is left untouched (the user may have disabled it,
+        which is a *state*, not a missing file), and ``plugin-data/<id>`` is
+        never touched.
         """
         restored: list[str] = []
         bundled = Path(paths.resource_dir()) / "plugins"
         user_root = Path(paths.data_dir()) / "plugins"
+        missing: list[str] = []
         for name in CORE_PLUGINS:
             source = bundled / name
-            if not (source / MANIFEST).is_file():
-                continue                       # a trimmed build without it
-            targets = [user_root / name, bundled / name]
-            if any((target / MANIFEST).is_file() for target in targets):
+            if any((target / MANIFEST).is_file()
+                   for target in (user_root / name, bundled / name)):
                 continue                       # present: keep whatever is there
+            if not (source / MANIFEST).is_file():
+                missing.append(name)           # ask the archive below
+                continue
             destination = user_root / name
             try:
                 destination.parent.mkdir(parents=True, exist_ok=True)
@@ -523,14 +535,37 @@ class PluginHost(QObject):
             except OSError:
                 continue                       # read-only install: report later
             restored.append(name)
+        if missing:
+            # The program folder lost the plugin too (a 1.1.5 upgrade, L-347).
+            # Put it back where the pages are looked for *and* in the user
+            # folder, so the next launch does not have to restore again.
+            from . import core_plugins
+
+            restored.extend(core_plugins.materialize(str(bundled), missing))
+            restored.extend(core_plugins.materialize(str(user_root), missing))
+            restored = sorted(set(restored))
+        if restored:
+            from . import shared_state
+
+            # Other windows may be open on the old tab set (R-346).
+            with contextlib.suppress(Exception):
+                shared_state.touch_plugins()
         return restored
 
     def load(self) -> list[PluginInfo]:
         """Discover + import + instantiate every plugin.  Never raises."""
         # A missing core plugin is repaired first: the pages are decided by
         # discovery, so restoring it afterwards would need a second reload.
-        self.restore_core_plugins()
-        self.discover()
+        self._loading = True
+        try:
+            self.restore_core_plugins()
+            self.discover()
+            return self._load_discovered()
+        finally:
+            self._loading = False
+
+    def _load_discovered(self) -> list[PluginInfo]:
+        """Instantiate everything :meth:`discover` just found."""
         loaded: list[PluginInfo] = []
         for info in self.plugins:
             if info.error:

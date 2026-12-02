@@ -7,6 +7,8 @@ GUI thread at high baud rates.
 
 from __future__ import annotations
 
+import bisect
+import itertools
 import time
 from collections.abc import Iterable
 from datetime import datetime
@@ -52,6 +54,11 @@ QT_BLOCK_CEILING = 2 * MAX_BLOCKS
 #: Trim down to this share of the budget, so trimming is rare instead of every
 #: append.  85 % of 100 MB is 15 MB of headroom.
 TRIM_TO = 0.85
+
+#: Largest buffer whose lower-cased copy the search keeps in memory.  Above it
+#: every case-insensitive search lowers afresh (1006 ms for 98 MB) instead of
+#: holding a second 100 MB string forever (R-345).
+LOWER_CACHE_MB = 160
 #: 清除窗口 may not block, whatever the buffer holds (R-168).
 #:
 #: ``QTextDocument.clear()`` - and every variant of it, including
@@ -211,6 +218,40 @@ class LogView(QPlainTextEdit):
         self.viewport().installEventFilter(self)
         self._tail_follow = TailFollow(self, self.scroll_bottom)
         self._tail_follow.changed.connect(self.autoscrollChanged.emit)
+        #: Rendered lines, maintained **incrementally** (R-345 / L-346).
+        #:
+        #: ``QTextDocument.revision()`` looked like the obvious cache key but it
+        #: also moves for *formatting* changes (the flash after jumping to a
+        #: hit), so every jump threw the cache away.  ``_gen`` counts **text**
+        #: changes only, and :meth:`_note_appended` extends the line list in O(1)
+        #: - which is what makes search usable on a live log.
+        #:
+        #: The numbers that made this necessary: ``toPlainText()`` 368-580 ms plus
+        #: the split 192-207 ms per keystroke, ``line_stamps()`` 1096 ms, and the
+        #: per-line ``match()`` 4815 ms.
+        self._gen = 0
+        self._lines_gen = -1
+        self._lines: list[str] = []
+        self._stamps_gen = -1
+        self._stamp_cache: list[float | None] = []
+        #: The whole log as one string, and its lower-cased twin.  Both are
+        #: *derived* - one ``join`` of a list that is already cached (136 ms at
+        #: 840 k lines) - never extended by concatenation: ``blob + line`` copies
+        #: 98 MB per append, i.e. O(n^2) over a session.
+        self._blob_gen = -1
+        self._blob = ""
+        self._starts_gen = -1
+        self._starts: list[int] = []
+        #: Lower-cased lines, also maintained incrementally so a case-insensitive
+        #: search does not lower 98 MB again (1006 ms) after every new packet.
+        self._lower_lines_gen = -1
+        self._lower_line_cache: list[str] = []
+        self._lower_gen = -1
+        self._lower = ""
+        #: Rendered character count, maintained incrementally, so deciding whether
+        #: a second 98 MB string is affordable costs nothing.
+        self._chars_gen = -1
+        self._blob_bytes = 0
 
     @property
     def autoscroll(self) -> bool:
@@ -345,6 +386,8 @@ class LogView(QPlainTextEdit):
         cursor.removeSelectedText()
         self.trimmed += dropped
         self._pending = False
+        # Every block number shifted, so the caches must be rebuilt, not patched.
+        self._gen += 1
         return dropped
 
     def _apply_buffer_limit(self, force: bool = False) -> None:
@@ -415,7 +458,6 @@ class LogView(QPlainTextEdit):
                 parts.append("◇")
         parts.append(text)
         return "".join(parts)
-
     def append_line(self, ts: float, direction: str, text: str, kind: str = "rx",
                     keywords: Iterable[str] = (), lite: bool = False) -> int:
         """Append one line and return the document block it now occupies."""
@@ -451,6 +493,7 @@ class LogView(QPlainTextEdit):
         # 08:00 today from 08:00 yesterday (R-154).
         self.document().lastBlock().setUserData(LineStamp(ts))
 
+        self._note_appended(self.compose_line(ts, direction, text), ts)
         self._follow()
         self._apply_buffer_limit()
         return self.document().blockCount() - 1
@@ -516,6 +559,9 @@ class LogView(QPlainTextEdit):
                if getattr(self, "_pending_stamped", False)
                else self._pending_format)
         cursor.insertText(text, fmt)
+        # The pending line is re-written on every packet, so the caches cannot be
+        # extended here - they are simply marked stale (R-345).
+        self._gen += 1
         self._follow()
 
     def clear_pending(self) -> None:
@@ -531,11 +577,156 @@ class LogView(QPlainTextEdit):
         cursor.movePosition(QTextCursor.StartOfBlock, QTextCursor.KeepAnchor)
         cursor.removeSelectedText()
         self._pending = False
+        self._gen += 1
 
     # ---------------------------------------------------------------- locate
     def line_texts(self) -> list[str]:
-        """Every rendered line, in document order (block index == list index)."""
-        return self.toPlainText().split("\n")
+        """Every rendered line, in document order (block index == list index).
+
+        Cached until the text changes (R-345): the split costs 200-580 ms on a
+        100 MB log and the search panel asks for it on every keystroke.  This is
+        the *source* of :meth:`text_blob` (which joins it), never the other way
+        round - the two would recurse.
+        """
+        if self._lines_gen != self._gen:
+            self._lines = self.toPlainText().split("\n")
+            self._lines_gen = self._gen
+        return self._lines
+
+    def text_blob(self) -> str:
+        """The whole rendered log as one string, cached per text generation.
+
+        Built from :meth:`line_texts` - a single ``join``, 136 ms at 840 k lines -
+        rather than from ``toPlainText()`` (368-580 ms: Qt has to allocate and
+        copy the whole 98 MB twice).  Both stay a *cache*: see
+        :meth:`_note_appended` for why the blob is never extended by
+        concatenation.
+        """
+        if self._blob_gen != self._gen:
+            self._blob = "\n".join(self.line_texts())
+            self._blob_gen = self._gen
+        return self._blob
+
+    def _line_starts(self) -> list[int]:
+        """Offset of the first character of every line in :meth:`text_blob`."""
+        if self._starts_gen != self._gen:
+            lines = self.line_texts()
+            self._starts = [0, *itertools.accumulate(
+                len(line) + 1 for line in lines[:-1])]
+            self._starts_gen = self._gen
+        return self._starts
+
+    def _lower_lines(self) -> list[str]:
+        """Lower-cased twin of :meth:`line_texts`, extended like it."""
+        if self._lower_lines_gen != self._gen:
+            self._lower_line_cache = [line.lower() for line in self.line_texts()]
+            self._lower_lines_gen = self._gen
+        return self._lower_line_cache
+
+    def _lower_blob(self) -> str:
+        """Lower-cased copy of :meth:`text_blob` (cached while it is affordable)."""
+        if self._lower_gen != self._gen:
+            if self._blob_too_big_for_lower():
+                self._lower = ""
+                self._lower_gen = -1
+                return self.text_blob().lower()
+            self._lower = "\n".join(self._lower_lines())
+            self._lower_gen = self._gen
+        return self._lower
+
+    def _note_appended(self, rendered: str, ts: float | None = None) -> None:
+        """Extend the cached line lists by one line; drop the derived blobs.
+
+        The line list is what makes a live log searchable at all: rebuilding it
+        costs 200-580 ms on a 100 MB buffer, and a log that keeps receiving would
+        pay that on the first keystroke after every line (R-345 / L-346).
+
+        The blobs are *derived* from it and are therefore invalidated, never
+        extended: ``blob + chunk`` copies the whole 98 MB string on every append
+        (O(n^2), which hung the probe that verified this).  They come back with one
+        ``join`` (136 ms) the next time a plain search needs them.
+        """
+        gen = self._gen
+        first_line = self._lines_gen == gen and len(self._lines) == 1 \
+            and self._lines[0] == ""
+        for gen_name, cache_name in (("_lines_gen", "_lines"),
+                                     ("_lower_lines_gen", "_lower_line_cache")):
+            if getattr(self, gen_name) != gen:
+                continue
+            cache = getattr(self, cache_name)
+            value = rendered if cache_name == "_lines" else rendered.lower()
+            if first_line:
+                # A fresh document is one empty block; the first line written
+                # into it replaces that entry instead of following it.
+                cache[0] = value
+            else:
+                cache.append(value)
+            setattr(self, gen_name, gen + 1)
+        if self._stamps_gen == gen:
+            if len(self._stamp_cache) == 1 and first_line:
+                self._stamp_cache[0] = ts
+            else:
+                self._stamp_cache.append(ts)
+            self._stamps_gen = gen + 1
+        if self._chars_gen == gen:
+            self._blob_bytes += len(rendered) + 1
+            self._chars_gen = gen + 1
+        self._gen = gen + 1
+
+    def lines_serial(self) -> int:
+        """A token that changes whenever the rendered text changes (R-345)."""
+        return self._gen
+
+    def find_blocks(self, needle: str, case: bool = False,
+                    limit: int = 0) -> list[int]:
+        """Block numbers whose rendered line contains ``needle`` (R-345).
+
+        One ``str.find`` walk over the blob plus a ``bisect`` per hit: measured
+        47 ms for 840 k lines / 98 MB, against 750 ms for the equivalent Python
+        loop over ``line_texts()`` - the scan the search panel used to run on
+        every keystroke (L-346).  ``limit`` stops after that many *distinct*
+        lines, so a common letter cannot build an endless list.
+
+        Above ``LOWER_CACHE_MB`` the lower-cased blob is too expensive to keep,
+        and the per-line scan over the already-cached lowered lines is used
+        instead (750 ms, no second 98 MB string).
+        """
+        if not needle:
+            return []
+        wanted = needle if case else needle.lower()
+        if not case and self._blob_too_big_for_lower():
+            found: list[int] = []
+            for block, line in enumerate(self._lower_lines()):
+                if wanted in line:
+                    found.append(block)
+                    if limit and len(found) >= limit:
+                        break
+            return found
+        haystack = self.text_blob() if case else self._lower_blob()
+        starts = self._line_starts()
+        found = []
+        position = 0
+        previous = -1
+        size = len(haystack)
+        while True:
+            index = haystack.find(wanted, position)
+            if index < 0 or index >= size:
+                break
+            block = bisect.bisect_right(starts, index) - 1
+            if block != previous:
+                found.append(block)
+                previous = block
+                if limit and len(found) >= limit:
+                    return found
+            position = index + len(wanted)
+        return found
+
+    def _blob_too_big_for_lower(self) -> bool:
+        """True when keeping a second full-size string is not worth it."""
+        if self._chars_gen != self._gen:
+            self._blob_bytes = sum(len(line) + 1 for line in self.line_texts())
+            self._chars_gen = self._gen
+        return self._blob_bytes > LOWER_CACHE_MB * 1024 * 1024
 
     def block_stamp(self, block: int) -> float | None:
         """Epoch milliseconds for one block, or None when it carries no stamp.
@@ -554,16 +745,20 @@ class LogView(QPlainTextEdit):
         """One epoch-ms value per rendered line, aligned with ``line_texts()``.
 
         ``None`` marks a line whose time is unknown (the pending line).  Built in
-        one document pass, and only the search panel asks for it - the log's hot
-        append path never materialises this list.
+        one document pass and cached until the text changes - the pass costs
+        1096 ms at 840 k blocks, and it is only needed while a time range is set
+        (R-345 / L-346).
         """
-        document = self.document()
-        stamps: list[float | None] = []
-        block = document.firstBlock()
-        while block.isValid():
-            stamps.append(getattr(block.userData(), "ms", None))
-            block = block.next()
-        return stamps
+        if self._stamps_gen != self._gen:
+            document = self.document()
+            stamps: list[float | None] = []
+            block = document.firstBlock()
+            while block.isValid():
+                stamps.append(getattr(block.userData(), "ms", None))
+                block = block.next()
+            self._stamp_cache = stamps
+            self._stamps_gen = self._gen
+        return self._stamp_cache
 
     def time_span(self) -> tuple[float | None, float | None]:
         """Earliest and latest stamp still in the buffer, for the UI default."""
@@ -614,6 +809,7 @@ class LogView(QPlainTextEdit):
         :meth:`_retire_step` drains it in slices on later event-loop turns.
         """
         self._reset_view_state()
+        self._gen += 1
         old = self.document()
         if old.blockCount() <= 1 and old.characterCount() <= 1:
             # Already empty: nothing to retire, just make sure it is pristine.
@@ -652,6 +848,7 @@ class LogView(QPlainTextEdit):
         cursor.movePosition(QTextCursor.End)
         cursor.insertText(text, self._make_format(theme.INK))
         self._dirty = True
+        self._gen += 1
         self._tail_follow.follow()
 
     def _reset_view_state(self) -> None:
@@ -659,6 +856,9 @@ class LogView(QPlainTextEdit):
 
         The batch counter is reset *without* ``end_batch()``: that would touch
         the document we are about to throw away (its trimmer, its follow pulse).
+        The line/stamp caches go too: they belong to the document being thrown
+        away, and a fresh one starts numbering its revisions from 1 again
+        (R-345).
         """
         self._batching = 0
         self._batch_cursor = None
@@ -666,6 +866,21 @@ class LogView(QPlainTextEdit):
         self._trim_pending = False
         self._pending = False
         self.trimmed = 0
+        self._gen = 0
+        self._lines_gen = -1
+        self._lines = []
+        self._stamps_gen = -1
+        self._stamp_cache = []
+        self._blob_gen = -1
+        self._blob = ""
+        self._starts_gen = -1
+        self._starts = []
+        self._lower_lines_gen = -1
+        self._lower_line_cache = []
+        self._lower_gen = -1
+        self._lower = ""
+        self._chars_gen = -1
+        self._blob_bytes = 0
 
     def _schedule_retire(self) -> None:
         if self._retire_timer is None:

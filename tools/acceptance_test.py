@@ -1003,8 +1003,10 @@ def suite_local() -> None:
         and "网络不通" not in reason and "Network unavailable" not in reason,
         reason)
     add("R-342", "GUI 与 CLI 入口都安装随包 CA 信任",
-        "tls.install()" in Path(ROOT / "omnicom" / "ui" / "__init__.py").read_text(encoding="utf-8")
-        and "tls.install()" in Path(ROOT / "omnicom" / "cli.py").read_text(encoding="utf-8"))
+        "tls.install()" in (Path(ROOT) / "omnicom" / "ui" / "__init__.py"
+                            ).read_text(encoding="utf-8")
+        and "tls.install()" in (Path(ROOT) / "omnicom" / "cli.py"
+                                ).read_text(encoding="utf-8"))
 
 
 def suite_installer(bundle: str, older_package: str | None = None) -> None:

@@ -58,7 +58,7 @@ from PySide6.QtWidgets import (
     QWidgetAction,
 )
 
-from .. import __version__, control, log_replay, paths, power
+from .. import __version__, control, log_replay, paths, power, power_policy, shared_state
 from ..commands import CommandStore
 from ..i18n import language, set_language, tr
 from ..plugins import PluginHost
@@ -477,6 +477,24 @@ class TitleBar(GlassFrame):
         self.status_chip = StatusPill(self, tr("status.chip.idle"))
         layout.addWidget(self.status_chip)
 
+        #: Lights up while a **command-line process** holds one of this window's
+        #: ports (R-345).  A CLI that takes the port itself leaves the window
+        #: showing 未连接, so without this the user sees "nothing is happening"
+        #: while an agent floods the device.
+        self.cli_chip = QLabel(tr("status.cli.busy"))
+        self.cli_chip.setObjectName("CliChip")
+        self.cli_chip.setToolTip(tr("status.cli.busy.tip", ports="COM"))
+        self.cli_chip.setAlignment(Qt.AlignCenter)
+        self.cli_chip.setFixedHeight(22)
+        self.cli_chip.setStyleSheet(
+            f"QLabel#CliChip {{ color: {theme.VIOLET};"
+            f" background: {theme.VIOLET_SOFT};"
+            f" border: 1px solid rgba(109, 74, 224, 110);"
+            f" border-radius: {theme.RADIUS_CTRL}px; padding: 0 8px;"
+            f" font-size: 11px; font-weight: 700; letter-spacing: .6px; }}")
+        self.cli_chip.hide()
+        layout.addWidget(self.cli_chip)
+
         self.counter = QLabel()
         self.counter.setTextFormat(Qt.RichText)
         self.counter.setStyleSheet(
@@ -677,6 +695,7 @@ class TitleBar(GlassFrame):
         self.title.setText(tr("app.name"))
         self.subtitle.setText(tr("app.tagline").upper())
         self._fit_brand_lines()
+        self.cli_chip.setText(tr("status.cli.busy"))
         self.btn_menu.setToolTip(tr("menu.title"))
         self.btn_sidebar.setToolTip(tr("win.sidebar"))
         self.btn_min.setToolTip(tr("win.minimize"))
@@ -876,11 +895,35 @@ class OmniWindow(QMainWindow):
         self._control_seq = 0
         self._control_ring = bytearray()
         self.CONTROL_RING = 1 << 20          # 1 MB, ~2 s at 4 Mbaud
+
+        # ---- cross-window state (R-346).  Two windows are two processes, so
+        # the machine-wide keep-awake claim and the plugin set are shared
+        # through ``omnicom-data/state``.  Both are polled, never written on the
+        # click path.
+        self._awake_wanted = False
+        self._awake_any = False
+        self._awake_stamp = shared_state.awake_stamp()
+        #: Cached answer to "does this PC's display policy never blank?".  It is
+        #: only read when the keep-awake tooltip is built, because that call
+        #: touches the registry / Win32 power API (R-346 / L-350).
+        self._awake_policy_never: bool | None = None
+        self._plugins_stamp = shared_state.read_plugins_stamp()
+        self._plugin_reload_at = 0.0
         self._control_timer = QTimer(self)
         self._control_timer.setInterval(25)
         self._control_timer.timeout.connect(self._poll_control)
         if self.control_server.start():
             self._control_timer.start()
+
+        #: How often the window asks whether a CLI holds its port (R-345).  One
+        #: ``os.listdir`` + a few stat-sized reads per tick; slow on purpose - the
+        #: chip is an indicator, not a correctness mechanism.
+        self._cli_owners: list[str] = []
+        self._cli_poll_ticks = 0
+        self.cli_timer = QTimer(self)
+        self.cli_timer.setInterval(self.CLI_POLL_MS)
+        self.cli_timer.timeout.connect(self._poll_cli_ports)
+        self.cli_timer.start()
 
         # One app-wide tooltip watcher: 1 s of steady hover, never restarted by
         # a mouse move (R-080).
@@ -1132,6 +1175,7 @@ class OmniWindow(QMainWindow):
         self.row_echo = SwitchRow(tr("rail.echo"), True)
         self.row_scroll = SwitchRow(tr("rail.scroll"), True, tooltip=tr("rail.scroll.tip"))
         self.row_awake = SwitchRow(tr("rail.awake"), False, tooltip=tr("rail.awake.tip"))
+        self._refresh_awake_tooltip()
         for row_widget in (self.row_hex, self.row_hex_offset, self.row_hex_ascii,
                            self.row_ts, self.row_ctrl,
                            self.row_echo, self.row_scroll, self.row_awake):
@@ -1580,7 +1624,7 @@ class OmniWindow(QMainWindow):
             self._mount_plugin_pages()
         self._rebuild_tabs()
 
-    def reload_plugins(self) -> None:
+    def reload_plugins(self, *, quiet: bool = False) -> None:
         """Tear the plugin pages down, then load whatever is on disk now."""
         current = self.stack.currentWidget()
         key_before = next((key for key, widget in self._plugin_pages.items()
@@ -1594,7 +1638,8 @@ class OmniWindow(QMainWindow):
         if key_before in self._plugin_pages:
             self.switch_page(key_before)
         self._rebuild_tabs()
-        self.notify(tr("plugin.reloaded", n=len(self.plugins.loaded())), "ok")
+        if not quiet:
+            self.notify(tr("plugin.reloaded", n=len(self.plugins.loaded())), "ok")
 
     def suspend_plugins(self) -> None:
         """Unload every plugin and take its page out of the stack (R-326).
@@ -1713,6 +1758,14 @@ class OmniWindow(QMainWindow):
         self.row_scroll.toggled.connect(self._on_autoscroll)
         self.row_awake.toggled.connect(self._on_keep_awake)
 
+        # Cross-window state (R-346): the keep-awake switch is machine-wide, and
+        # a plugin installed by another window (or by an upgrade) has to appear
+        # here without a manual reload.
+        self.shared_timer = QTimer(self)
+        self.shared_timer.setInterval(self.SHARED_POLL_MS)
+        self.shared_timer.timeout.connect(self._poll_shared)
+        self.shared_timer.start()
+
         self.btn_record.clicked.connect(self.toggle_record)
         self.btn_clear_capture.clicked.connect(self.clear_capture)
         self.btn_open_dir.clicked.connect(self.open_data_dir)
@@ -1739,11 +1792,32 @@ class OmniWindow(QMainWindow):
         self.record_timer.timeout.connect(self._refresh_record_size)
 
     # --------------------------------------------------------- screen awake
-    def _apply_keep_awake(self, enabled: bool) -> bool:
-        """Send the keep-awake request and remember whether the OS accepted it."""
+    def _apply_keep_awake(self, enabled: bool, publish: bool = True) -> bool:
+        """Send the keep-awake request and remember whether the OS accepted it.
+
+        The request is also published to ``omnicom-data/state/awake.json`` so
+        every other window can show the same switch state (R-346) and so one
+        window closing does not silently release a claim another window made.
+
+        ``publish=False`` is for *mirroring*: when this window adopts a state
+        another window asked for, it must use the OS call without adding a claim
+        of its own - otherwise it would keep the machine awake after that other
+        window turns the switch off (and the switch would never go out).
+        """
         accepted = power.set_keep_awake(bool(enabled))
         self._awake_accepted = accepted
+        self._awake_wanted = bool(enabled)
+        if publish:
+            self._publish_awake(bool(enabled))
         return accepted
+
+    def _publish_awake(self, wanted: bool) -> None:
+        """Claim or drop this window's share of the machine-wide keep-awake."""
+        try:
+            self._awake_any = shared_state.publish_awake(os.getpid(), wanted)
+        except Exception:
+            # A read-only data folder must not break the switch itself.
+            self._awake_any = wanted
 
     def _on_keep_awake(self, enabled: bool) -> None:
         accepted = self._apply_keep_awake(enabled)
@@ -1751,14 +1825,54 @@ class OmniWindow(QMainWindow):
         # writing the whole INI just to store nothing was pure disk churn.
         if enabled and not accepted:
             # Never pretend it worked: a silent no-op would look like a bug.
+            # A patched seam in the test suite needs a way to reach this branch,
+            # so the check is on the answer itself rather than on its stability
+            # across calls: one refusal is enough to say so.
             self.notify(tr("rail.awake.failed"), "warn")
+        # Nothing else is said here on purpose.  An earlier revision popped a
+        # toast whenever the switch was turned **off** on a machine whose power
+        # policy never blanks the display; the user read that as an unexplained
+        # popup and objected twice ("关掉也会有莫名其妙的提示", 2026-11-30 and
+        # 2026-12-01).  The fact lives in the switch's tooltip instead, where it
+        # can be read at leisure and can never interrupt (R-346 / L-350).
+
+    def _refresh_awake_tooltip(self) -> None:
+        """Switch tooltip = what the switch does, plus the power-policy caveat.
+
+        Reading the effective display policy costs a registry/Win32 call, so it
+        is *not* done on every tooltip or click: the caveat only appears when it
+        actually applies (the screen cannot idle at all), and once it is known
+        the answer is cached for the life of the window.
+        """
+        text = tr("rail.awake.tip")
+        if self._awake_policy_never is None:
+            with contextlib.suppress(Exception):
+                self._awake_policy_never = power_policy.never_blanks()
+        if self._awake_policy_never:
+            text = f"{text}\n\n{tr('rail.awake.policy')}"
+        self.row_awake.setToolTip(text)
+
+    def _poll_awake(self) -> None:
+        """Mirror the keep-awake state every other window agreed on (R-346)."""
+        if getattr(self, "_closing", False):
             return
-        if enabled and power.display_never_off():
-            # Say it up front when the switch cannot change anything: on a
-            # managed machine the power plan is often already "never blank the
-            # display", and the user then reports "I switched it off but the
-            # screen is still on" (L-235).  Measured, never guessed.
-            self.notify(tr("rail.awake.policy"), "info")
+        stamp = shared_state.awake_stamp()
+        if stamp == self._awake_stamp:
+            return
+        self._awake_stamp = stamp
+        wanted = shared_state.want_awake()
+        if wanted == self.row_awake.isChecked():
+            return
+        # ``setChecked`` on a ``SwitchRow`` re-emits ``toggled``, so the handler
+        # would publish the claim again and fight the other window.
+        with QSignalBlocker(self.row_awake):
+            self.row_awake.setChecked(wanted)
+        # ``publish=False``: this window is *following* someone else's claim.  It
+        # must hold the OS request for as long as that claim lasts, but adding a
+        # claim of its own would keep the machine awake after the other window
+        # turns it off (R-346).
+        self._apply_keep_awake(wanted, publish=False)
+        self._awake_stamp = shared_state.awake_stamp()
 
     # ------------------------------------------------------------- settings
     def _restore_settings(self) -> None:
@@ -2016,6 +2130,74 @@ class OmniWindow(QMainWindow):
         self._optional_page_call("console", "reset")
         self.notify(tr("misc.switching", port=port), "info")
         self.bridge.open(port, self._serial_opts())
+
+    # --------------------------------------------------- CLI port indicator (R-345)
+    #: How often the port lock files are read.  1.5 s is fast enough to notice a
+    #: scripted session and slow enough to cost nothing; the check is a directory
+    #: listing plus one small read per port.
+    CLI_POLL_MS = 1500
+
+    def cli_ports(self) -> list[str]:
+        """Ports this window owns that another process holds the lock for.
+
+        A CLI that finds the window busy opens the port **itself** (R-185), so a
+        window that owns COM3 shows 未连接 while COM3 is actually being driven.
+        The lock files are the only shared truth about that: ``PortLock`` writes
+        the pid of whoever holds each one, and the pid is filtered out here so a
+        lock the window took itself never raises the chip.
+        """
+        from ..cli import lock_busy, lock_owner  # imported late: CLI is heavy
+
+        own_pid = os.getpid()
+        busy: list[str] = []
+        for port in self._owned_ports():
+            try:
+                if lock_busy(port) and lock_owner(port) != own_pid:
+                    busy.append(port)
+            except Exception:              # an unreadable lock must not break the GUI
+                continue
+        return busy
+
+    def _owned_ports(self) -> list[str]:
+        """Every port name this window is attached to (open or reconnecting)."""
+        status = self._status or {}
+        ports: list[str] = []
+        port = str(status.get("port") or status.get("want") or "")
+        if port:
+            ports.append(port)
+        if getattr(self, "_log_mode", ""):
+            ports = []                   # a file being read owns no port
+        return ports
+
+    def _poll_cli_ports(self) -> None:
+        """Refresh the CLI indicator (R-345)."""
+        busy = self.cli_ports()
+        self._cli_poll_ticks += 1
+        if busy == self._cli_owners:
+            return
+        self._cli_owners = busy
+        self._apply_cli_chip()
+
+    def _apply_cli_chip(self) -> None:
+        """Show / hide the CLI chip and keep the connected pill's tooltip honest."""
+        chip = self.titlebar.cli_chip
+        busy = self._cli_owners
+        if busy:
+            chip.setToolTip(tr("status.cli.busy.tip", ports=", ".join(busy)))
+        # Visibility is owned by ``_apply_responsive()``: the chip shares the
+        # title-bar slot with the connection pill, which disappears below
+        # 1060 px.  Setting it here as well would make the two fight on resize.
+        self._apply_responsive()
+        self._sync_status_tooltip()
+
+    def _sync_status_tooltip(self) -> None:
+        """The connection pill explains the CLI when one shares the port."""
+        pill = self.titlebar.status_chip
+        if self._cli_owners:
+            pill.setToolTip(tr("status.cli.busy.tip",
+                              ports=", ".join(self._cli_owners)))
+        else:
+            pill.setToolTip("")
 
     def _publish_channel(self, status: dict) -> None:
         """Tell the CLI which serial port this window currently owns.
@@ -2455,6 +2637,11 @@ class OmniWindow(QMainWindow):
         show_chip = width >= 1060
         if self.titlebar.status_chip.isVisible() != show_chip:
             self.titlebar.status_chip.setVisible(show_chip)
+        # The CLI indicator shares that slot, so it appears and disappears with
+        # it - a chip floating without its connection pill would be confusing.
+        show_cli = show_chip and bool(self._cli_owners)
+        if self.titlebar.cli_chip.isVisible() != show_cli:
+            self.titlebar.cli_chip.setVisible(show_cli)
 
     def reset_layout(self) -> None:
         """Put the three columns back to their default widths."""
@@ -3345,6 +3532,7 @@ class OmniWindow(QMainWindow):
         self.row_hex_ascii.setToolTip(tr("rail.hex.ascii.tip"))
         self.row_scroll.setToolTip(tr("rail.scroll.tip"))
         self.row_awake.setToolTip(tr("rail.awake.tip"))
+        self._refresh_awake_tooltip()
         self.sec_record.setText(tr("rail.record"))
         self.sec_window.setText(tr("rail.window"))
         self.btn_record.setText(tr("rail.record.stop") if self.bridge.recorder.active
@@ -3368,6 +3556,47 @@ class OmniWindow(QMainWindow):
                 retranslate()
         self._rebuild_tabs()
         self._on_status(self._status)
+
+    # --------------------------------------------------- shared window state (R-346)
+    #: How often every open window compares the shared keep-awake claim and the
+    #: plugin set with what it is showing.  1 s is fast enough to feel immediate
+    #: and costs two ``os.stat`` calls per tick.
+    SHARED_POLL_MS = 1000
+
+    def _poll_shared(self) -> None:
+        """Mirror cross-window state: keep-awake claim, then the plugin set."""
+        if getattr(self, "_closing", False):
+            return
+        with contextlib.suppress(Exception):
+            self._poll_awake()
+        with contextlib.suppress(Exception):
+            self._poll_plugins()
+
+    def _poll_plugins(self) -> None:
+        """Reload the pages when another window (or an upgrade) changed plugins.
+
+        Installing or uninstalling a plugin, enabling one, and an upgrade that
+        ships new core plugins all move ``plugins.stamp``.  Without this the
+        window kept its old tab strip until the user opened the menu and hit
+        插件 ▸ 重新加载 - and a 1.1.5-era upgrade left it with *no* terminal or
+        transfer tab at all (L-347).
+        """
+        if self.plugins.busy_reloading():
+            return
+        stamp = shared_state.plugins_changed()
+        if stamp is None:
+            return
+        # Debounce: a store operation writes the stamp several times.
+        now = time.monotonic()
+        if now - self._plugin_reload_at < 2.0:
+            return
+        self._plugin_reload_at = now
+        before = len(self.plugins.loaded())
+        self.reload_plugins(quiet=True)
+        self._plugins_stamp = shared_state.touch_plugins()
+        after = len(self.plugins.loaded())
+        if after != before:
+            self.notify(tr("plugin.auto_reloaded", n=after), "ok")
 
     # ------------------------------------------------------- CLI control (R-112)
     #: How often the window answers the CLI.  25 ms keeps a scripted session
@@ -4513,9 +4742,17 @@ class OmniWindow(QMainWindow):
         # Withdraw the CLI endpoint *before* the port goes away: a CLI request
         # must fail fast instead of waiting for a window that is already gone.
         self._control_timer.stop()
+        self.cli_timer.stop()
+        self.shared_timer.stop()
         self.control_server.stop()
         self.bridge.shutdown()
         # A keep-awake request belongs to this thread; release it explicitly so
-        # the machine can sleep again the moment OmniCOM is gone.
-        power.release()
+        # the machine can sleep again the moment OmniCOM is gone.  The *shared*
+        # claim is dropped first: with a second window still asking for the
+        # screen to stay on, the release below must not undo it (R-346).
+        still_wanted = False
+        with contextlib.suppress(Exception):
+            still_wanted = shared_state.publish_awake(os.getpid(), False)
+        if not still_wanted:
+            power.release()
         super().closeEvent(event)

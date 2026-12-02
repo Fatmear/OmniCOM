@@ -1,68 +1,66 @@
 # Current handoff
-Updated: 2026-11-25 (source: session that added the product-scope layer)
+Updated: 2026-12-02 (source: v1.1.8 release build for user testing)
 
 ## Now
 
-- **Objective:** keep the project record trustworthy. There are now eight files in
-  `project-context/`, split by job, and each has a size budget.
-- **New in this cycle:** `PRODUCT.md` — the target scope (45 `S-x.y` feature rows,
-  6 `OUT` rows, append-only scope-change log). It answers "what must this product
-  do", which `CAPABILITIES.md` (today's reality) cannot answer.
-- **Scope discipline is now enforced** in `AGENTS.md` and the skill:
-  a feature the user asks for gets an `S-` row **in that turn**; a feature the user
-  cancels has its row **deleted** and one line appended to the scope-change log.
-- **Shipped:** app **v1.1.7** (Release #452554311, 191022574 B, `sha256 ec71d3a5…`,
-  public HEAD 200, `latest=v1.1.7`); plugin **chart 1.1.5** (387671 B,
-  `sha256 7d8a29e0…`) in plugin-store #436347358.
-- **Working tree:** the scope-layer change is uncommitted; verify with `git status`.
+- **Objective:** ship **v1.1.8** to the user's Downloads folder for hands-on
+  testing. This release carries the three 2026-11-30/12-01 fixes (big-log
+  search, CLI occupancy chip, keep-awake sync + honest notice) and the core
+  plugin self-repair that recovers a 1.1.5-era upgrade.
+- **Version bump done everywhere the R-142 guard looks:** `__version__`,
+  `docs/AI-GUIDE.md`, `tools/make_screenshots.py`, plus regenerated
+  `README.md` / `README.en.md` via `tools/make_readme.py`. `CHANGELOG.md` has a
+  v1.1.8 section. `--version` in `make_release.py` defaults to `__version__`.
+- **Working tree:** uncommitted; verify with `git status`.
 
 ## In flight
 
 | When | Area | What changed | Status |
 | --- | --- | --- | --- |
-| 11-25 | docs | Added `PRODUCT.md` with 45 scope rows and a scope-change log | **in-progress** |
-| 11-25 | docs | Add/cancel-feature rule written into skill, `AGENTS.md`, `templates.md` | done |
-| 11-25 | docs | `PRODUCT.md` wired into README order, report budget, validator | done |
-| 11-25 | docs | Context rebuilt into seven layers + `archive/` (earlier this session) | done `8148fd5` |
+| 12-02 | release | Bumped to 1.1.8, rebuilt bundle + zip for user testing | in-progress |
+| 12-01 | ui | Keep-awake shared across windows (R-346, L-348) | done |
+| 12-01 | ui | Policy notice reads the active scheme, shown on switch-off only | done |
+| 12-01 | plugins | Core plugins inside `OmniCOM.pyz`; startup self-repair (R-347, L-349) | done |
+| 12-01 | ui | Open windows auto-refresh tabs when the plugin set changes | done |
+| 11-30 | ui | Big/live-log search made interactive (R-345, L-346) | done |
 
 ## Last verified
 
-- `report_context.py`: README 43/60, PRODUCT 180/200, CAPABILITIES 70/120,
-  WORKLOG 38/45, LEDGER 145/150, DECISIONS 77/120, HANDOFF 60/100 — all inside
-  budget; `REQUIREMENTS.md` is a reference file with no cap.
-- `validate_context.py`: 672 defined ids, no duplicate ledger ids, no WORKLOG row
-  without a status, no duplicate headings in the snapshot files.
-- `PRODUCT.md`: 45 scope rows, no duplicate `S-` ids, 9 change-log rows.
-- **What this did not prove:** no test asserts the budgets or the scope rules —
-  they are enforced by instruction, not by a failing check.
+- `ui_selftest --only R-346`: **22/22**; `--only R-062`: **14/14**;
+  `--only R-347`: **8/8**; `--only R-345`: **23/23**.
+- L-349 reproduced end to end: a real 1.1.5 install + its own updater + the
+  1.1.7 payload wrote 638 files and **no** `plugins/`; the rebuilt archive then
+  restored `terminal` + `transfer` (`probe_chain.py`, `probe_pyz_recover.py`).
+- 1.1.5 is the only release that skipped `plugins/` outright (1.1.4 protected
+  existing files only, 1.1.6+ ships missing core plugins).
+- L-348: `PowerReadACValueIndex(None, ...)` returns 87 on this managed box; with
+  the active scheme GUID it returns 0. `powercfg /q` agrees (VIDEOIDLE=0).
+- `make_dist.py --check`: **SELFTEST OK**, "core plugins present", updater
+  acceptance suite OK. `ruff` clean.
 
 ## Open blockers
 
-- R-320 (dashboard refresh under load) — ~5 batches/s, P95 ~249 ms.
-- L-327 — history reported lost before the retention cap; needs a real capture.
-- R-331 — wrapped chart frames lose continuation fields.
-- R-332 — core-plugin recovery path unverified on a real upgrade.
-- 5 pre-existing dangling refs (`R-182`, `R-198`, `R-303`, `L-339`) are prose
-  mentions in the inherited text, not missing definitions.
+- L-345: 37-38 pre-existing `ui_selftest` failures; A/B shows they are unrelated.
+- 1.1.5 victims already on disk need the **next** release to recover; nothing
+  shipped can repair them retroactively.
+- R-320 dashboard refresh under load; L-327 history loss; R-331 wrapped chart
+  frames.
 
-## Environment facts (recheck on a new machine)
+## Environment facts
 
-- Portable runtime is CPython embeddable; `._pth` disables `site`, so user
-  `certifi` is invisible — that is why `assets/cacert.pem` must ship (R-342).
-- `AGENTS.md` and `project-context/DECISIONS.md` are **CRLF**; the other
-  `project-context/*.md` files are **LF**. Writing with a Python `write_text`
-  silently converts CRLF to LF and produces a whole-file diff — write bytes.
-- `powercfg /requests` needs elevation; read keep-awake state back through
-  `SetThreadExecutionState`.
-- `dist/client-1.1.4/` and `.artifacts/plugin-bundle/` are stale 1.1.4 copies with
-  no CA file — do not test with them.
+- Portable runtime is CPython embeddable with `site` disabled, so a user
+  `certifi` is invisible - hence `assets/cacert.pem` (R-342).
+- `AGENTS.md` and `DECISIONS.md` are **CRLF**; the other `project-context/*.md`
+  are **LF**. Write bytes, never `write_text`, or the whole file diffs.
+- `C:` has ~0.1 GB free: build and probe workspaces must live on `E:`.
+- PowerShell mangles Chinese output from child processes; judge suites by
+  `N/N 项通过` and exit codes, not by reading PASS lines.
+- `PortLock` writes its pid to `<port>.lock.owner`, never into the lock file:
+  bytes locked by another handle cannot be read on Windows.
 
 ## Next safe check
 
-1. `python .artifacts/report_context.py` — every index file inside budget, `CR 0`
-   for the LF files.
-2. `python .artifacts/verify_scope_rule.py` — the scope rule is present in all
-   four places (skill, AGENTS, PRODUCT, templates).
-3. Commit, then confirm a fresh session can answer "what must this product do,
-   what does it do today, what is still open" from `PRODUCT` + `CAPABILITIES` +
-   `HANDOFF` alone.
+1. `python .artifacts/report_context.py` - every index file inside budget.
+2. `python tools/ui_selftest.py --only R-346` (22/22) and `--only R-347` (8/8).
+3. `python .artifacts/probe_pyz_recover.py` - the archive still carries and can
+   restore both core plugins.

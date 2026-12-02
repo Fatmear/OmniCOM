@@ -44,6 +44,8 @@ def pairs() -> list[tuple[str, str, str]]:
         ("提示文字 DIM / 背景", theme.DIM, theme.BG),
         ("计数 RX（TEAL）/ 卡片", theme.TEAL, card),
         ("计数 TX（VIOLET）/ 卡片", theme.VIOLET, card),
+        # R-345: the CLI chip in the right cluster of the title bar.
+        ("CLI 提示条 / 提示条底", theme.VIOLET, theme.VIOLET_SOFT),
         ("关键词胶囊 / 胶囊底", theme.TEAL, theme.TEAL_SOFT),
         ("状态：正常 / 底色", theme.OK, theme.OK_SOFT),
         ("状态：告警 / 底色", theme.AMBER, theme.AMBER_SOFT),

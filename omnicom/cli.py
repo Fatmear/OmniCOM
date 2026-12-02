@@ -706,6 +706,50 @@ def lock_path(port: str) -> str:
     return os.path.join(folder, f"{safe or 'NOPORT'}.lock")
 
 
+def lock_owner_path(port: str) -> str:
+    """Sidecar file recording *which pid* holds the lock.
+
+    Deliberately **not** the lock file itself: the byte-range lock protects the
+    first byte, and on Windows reading bytes that another handle has locked fails
+    with a sharing violation - so a pid stored there could never be read while it
+    mattered (R-345).  The sidecar is only a hint for the UI; correctness never
+    depends on it.
+    """
+    return lock_path(port) + ".owner"
+
+
+def lock_owner(port: str) -> int:
+    """PID recorded by whoever holds ``port``'s lock (0 = unknown)."""
+    try:
+        with open(lock_owner_path(port), encoding="ascii", errors="ignore") as handle:
+            raw = handle.read(32)
+    except OSError:
+        return 0
+    match = re.match(r"\s*(\d+)", raw or "")
+    return int(match.group(1)) if match else 0
+
+
+def lock_busy(port: str) -> bool:
+    """True when **another** process currently holds ``port``'s lock.
+
+    A non-destructive probe: the byte-range lock is taken and immediately
+    released, so nothing is left behind and no waiting is needed.  Windows
+    reports a held byte-range lock as a hard sharing violation and POSIX as
+    ``EWOULDBLOCK``; both are OSError, i.e. "busy".
+    """
+    if not port:
+        return False
+    try:
+        path = lock_path(port)
+        handle = open(path, "a+")  # noqa: SIM115 - closed in finally
+    except OSError:
+        return False
+    try:
+        return not _try_lock(handle)
+    finally:
+        handle.close()
+
+
 class PortLock:
     """Exclusive advisory lock on one serial port, with a bounded wait."""
 
@@ -731,6 +775,12 @@ class PortLock:
             if _try_lock(handle):
                 self._handle = handle
                 self.waited = time.monotonic() - started
+                # Leave our pid behind so a running window can raise its CLI
+                # indicator (R-345).  Best effort in a sidecar file: a failed
+                # write must never fail the call.
+                with contextlib.suppress(OSError), open(
+                        lock_owner_path(self.port), "w", encoding="ascii") as owner:
+                    owner.write(f"{os.getpid()}\n")
                 if self.waited > 0.2:
                     _hint(f"[{self.port}] 等待其它 CLI 释放串口 "
                           f"{self.waited:.1f}s")
@@ -748,6 +798,9 @@ class PortLock:
             _unlock(handle)
         with contextlib.suppress(Exception):
             handle.close()
+        # The sidecar is only meaningful while the lock is held (R-345).
+        with contextlib.suppress(OSError):
+            os.remove(lock_owner_path(self.port))
 
     def __enter__(self) -> PortLock:
         self.acquire()

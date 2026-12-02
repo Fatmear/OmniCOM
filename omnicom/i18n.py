@@ -148,11 +148,11 @@ _TABLE: dict[str, tuple[str, str]] = {
                        "closes, and never remembered between runs"),
     "rail.awake.failed": ("当前系统不支持阻止息屏，开关未生效",
                           "This system refused the keep-awake request; the switch had no effect"),
-    "rail.awake.policy": ("本机电源方案已设为「从不关闭显示器」，所以关掉这个开关屏幕也不会息屏；"
-                          "这不是本软件的行为",
-                          "This PC's power plan already says \"never turn off the display\", "
-                          "so the screen stays on with this switch off - that is Windows, "
-                          "not this app"),
+    "rail.awake.policy": ("注意：这台电脑的电源设置本来就不会自动关闭显示器（Windows 或单位策略，"
+                          "不是本软件改的），所以开关关着时屏幕也不会自动关",
+                          "Note: this PC's power settings have no \"turn the display off\" timeout "
+                          "at all (a Windows or company-policy setting, not something this app "
+                          "changed), so the screen stays on even with the switch off"),
     "rail.record": ("收发记录", "Capture RX + TX"),
     "rail.window": ("窗口", "Window"),
     "rail.record.start": ("●  开始记录到文件", "●  Start capturing to a file"),
@@ -221,6 +221,8 @@ _TABLE: dict[str, tuple[str, str]] = {
         "These pages are plugins now. Enable terminal / transfer in the plugin list, "
         "then reopen the window."),
     "plugin.disabled.transfer": ("文件传输插件未启用", "The file-transfer plugin is disabled"),
+    "plugin.auto_reloaded": ("插件列表已自动刷新（现在 {n} 个插件）",
+                             "Plugin list refreshed automatically ({n} loaded)"),
     # ------------------------------------------------------------ status bar
     "status.ready": ("就绪", "Ready"),
     "status.connected": ("已连接 {port} · {baud} bps", "Connected {port} · {baud} bps"),
@@ -231,6 +233,10 @@ _TABLE: dict[str, tuple[str, str]] = {
     "status.chip.error": ("连接失败", "Connection failed"),
     "status.chip.idle": ("未连接", "Not connected"),
     "status.chip.logmode": ("查看日志", "Viewing log"),
+    "status.cli.busy": ("CLI", "CLI"),
+    "status.cli.busy.tip": (
+        "CLI 正在使用 {ports}（命令行占用该串口，界面暂时不能收发）",
+        "The CLI is using {ports} (the command line holds the port, this window is idle)"),
     "status.datadir": ("记录目录 {path}", "Records {path}"),
     # ---------------------------------------------------------------- search
     "search.title": ("关键字搜索", "Search"),
