@@ -17,6 +17,7 @@ Updated: 2026-12-02 (source: v1.1.8 release build for user testing)
 
 | When | Area | What changed | Status |
 | --- | --- | --- | --- |
+| 12-02 | release | app **v1.1.8** 已发布（#465775716，182 MB，`sha256 606bbd9d…`），`latest=v1.1.8` | shipped 1.1.8 |
 | 12-02 | release | Bumped to 1.1.8, rebuilt bundle + zip for user testing | in-progress |
 | 12-01 | ui | Keep-awake shared across windows (R-346, L-348) | done |
 | 12-01 | ui | Policy notice reads the active scheme, shown on switch-off only | done |

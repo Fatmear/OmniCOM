@@ -6,6 +6,8 @@ Keep the newest ~40 rows live; move older blocks to `archive/worklog-YYYY.md`.
 
 | When | Area | What changed | Status |
 | --- | --- | --- | --- |
+| 12-02 | release | 发布 app **v1.1.8**（Release #465775716，191154477 B，`sha256 606bbd9d…`，`latest=v1.1.8`） | shipped 1.1.8 |
+| 12-02 | build | 发布前重建：本地 zip 停在「关掉常亮还弹提示」修复之前，与 HEAD 不一致；重建后包内 self‑test + 更新器验收均通过 | done |
 | 12-01 | ui | 常亮开关全窗口同步：`state/awake.json` 每 pid 一份 claim（R-346 / L-348） | done |
 | 12-01 | ui | 常亮提示改为「关掉开关但屏幕仍不息屏」才说明，并改写文案（R-346 / L-348） | done |
 | 12-01 | build | 核心插件装入 `OmniCOM.pyz`，启动自愈修复 1.1.5 升级丢插件（R-347 / L-349） | done |
@@ -38,8 +40,6 @@ Keep the newest ~40 rows live; move older blocks to `archive/worklog-YYYY.md`.
 | 11-23 | chart | 指示灯支持数值颜色映射，修复多来源交互并重发 1.1.7 | done |
 | 11-23 | docs | 完成 v1.1.7 重发核验与缺陷交接 | done |
 | 11-23 | core | 修复帮助菜单显示键名与停用插件无法恢复，重发 1.1.7 | done |
-| 11-20 | docs | 记录 1.1.7 发布结果与插件解耦台账 | done |
-| 11-20 | core | 插件与宿主彻底解耦，发布 1.1.7 | done |
 
 Archived: nothing yet (this file was created 2026-11-25 from `git log`, so
 the 24 most recent commits are the starting window).
