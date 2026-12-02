@@ -2936,8 +2936,20 @@ def main() -> int:
                     if edge >= window.rail.width():
                         problems.append(f"{lang}/{width}: {edge}>={window.rail.width()}")
                 title = window.commands_panel.title
-                if title.width() < title.sizeHint().width():
-                    problems.append(f"{lang}/{width}: command title clipped")
+                # The command header now carries eight icons (「依次发送」 was
+                # added, R-350).  At a 1000 px window the sidebar only gives
+                # 280 px, while eight icons plus the full English word need
+                # 327, so the title is *allowed* to elide - but never to push
+                # the panel wider, and the full text must stay reachable in a
+                # tooltip instead of vanishing (R-052).
+                if (window.commands_panel.header.minimumSizeHint().width()
+                        > window.rail.width()):
+                    problems.append(
+                        f"{lang}/{width}: command header overflows the sidebar")
+                if (title.width() < title.sizeHint().width()
+                        and not title.toolTip()):
+                    problems.append(
+                        f"{lang}/{width}: command title clipped with no tooltip")
                 editor = window.baud.lineEdit()
                 if editor.width() < editor.fontMetrics().horizontalAdvance(editor.text()) + 4:
                     problems.append(f"{lang}/{width}: baud text clipped")
@@ -2983,12 +2995,14 @@ def main() -> int:
                   button.feedback == 0.0 and row.selection == float(original)
                   and button._feedback_anim.state() == QAbstractAnimation.Stopped
                   and row._selection_anim.state() == QAbstractAnimation.Stopped)
-            import json
-
-            with open(store_path, encoding="utf-8") as handle:
-                saved = json.load(handle)
-            saved_item = next(item for item in saved["items"] if item["id"] == row.item["id"])
-            check("R-049 勾选状态延后保存且没有丢失", saved_item["enabled"] == original)
+            # R-350: the tick is a per-window scratch selection, so the shared
+            # library must not carry it and the panel must agree with the box.
+            # (The library file is not asserted directly here: this step no
+            # longer guarantees a save, because ticking writes nothing.)
+            check("R-350 勾选不写入共享命令库（不再多窗口同步）",
+                  commands.is_ticked(row.item["id"]) is False
+                  and not any(item.get("enabled", False)
+                              for item in commands.store.items))
             next_()
 
         # A fixed 180 ms is a guess: under load the animation can still be
@@ -5298,17 +5312,111 @@ def main() -> int:
         check("R-127 行上的勾选框也是未勾选状态",
               row is not None and row.check.isChecked() is False,
               "no row" if row is None else str(row.check.isChecked()))
-        # Ticking it must still work, and then 依次发送 picks it up.
+        # Ticking it must still work, and then 依次发送 picks it up.  The tick
+        # lives in the panel's in-memory set, not in the library (R-350).
         if row is not None:
             row.check.setChecked(True)
             check("R-127 手动勾选后进入「依次发送」",
-                  any(item["id"] == new_id for item in store.enabled_items()))
+                  panel.is_ticked(new_id)
+                  and any(item["id"] == new_id
+                          for item in panel.ticked_items()))
             row.check.setChecked(False)
         store.remove(new_id)
         panel.rebuild()
         check("R-127 删除测试命令后恢复原数量",
               len(store.items) == before, f"{len(store.items)} vs {before}")
         next_()
+
+    def step_tick_is_local(next_):
+        """R-350: ticks live in this window only; the header sends in order."""
+        import json
+
+        from omnicom.commands import CommandStore
+
+        panel = window.commands_panel
+        store = panel.store
+        store.save()
+        library = store.path
+        with open(library, encoding="utf-8") as handle:
+            before = json.load(handle)
+
+        # The entry point sits left of the paste button and is wired to send_all.
+        check("R-350 头部「依次发送」图标在粘贴图标左侧",
+              panel.btn_sendall.isVisibleTo(panel)
+              and panel.btn_sendall.x() < panel.btn_paste.x())
+        check("R-350 「依次发送」按钮提示已是完整中英文",
+              panel.btn_sendall.toolTip() in ("依次发送", "Send in order"),
+              panel.btn_sendall.toolTip())
+
+        # A real click through normal hit-testing must toggle, and twice must go back.
+        panel._ticked.clear()
+        panel.rebuild()
+        app.processEvents()
+        # Later steps may have left the sidebar collapsed or scrolled, in which
+        # case a row is not on screen and no hit test is meaningful.  Restore a
+        # known layout first instead of asserting against a hidden widget.
+        if panel.body.isHidden():
+            panel.toggle_collapsed()
+            app.processEvents()
+        panel.scroll.verticalScrollBar().setValue(0)
+        app.processEvents()
+        row = panel.rows()[0]
+        row.check.setChecked(False)
+        app.processEvents()
+        panel.scroll.ensureWidgetVisible(row)
+        app.processEvents()
+        centre = row.check.rect().center()
+        hit = window.childAt(row.check.mapTo(window, centre))
+        check("R-350 行内勾选框在鼠标命中路径上",
+              hit is not None
+              and (hit is row.check or row.check.isAncestorOf(hit)
+                   or hit is row),
+              f"{type(hit).__name__} / visible={row.check.isVisible()}")
+        QTest.mouseClick(row.check, Qt.LeftButton, Qt.NoModifier, centre)
+        app.processEvents()
+        first = row.check.isChecked()
+        QTest.mouseClick(row.check, Qt.LeftButton, Qt.NoModifier, centre)
+        app.processEvents()
+        second = row.check.isChecked()
+        check("R-350 点一次勾上、再点一次取消", first is True and second is False,
+              f"{first} -> {second}")
+
+        # Ticking must not touch the shared library, so another window cannot follow.
+        row.check.setChecked(True)
+        app.processEvents()
+        with open(library, encoding="utf-8") as handle:
+            after = json.load(handle)
+        check("R-350 勾选不写入 commands.json", after == before)
+        other = CommandStore(library)
+        other.reload_if_changed()
+        check("R-350 另一个窗口不会跟随本窗口的勾选",
+              not any(item.get("enabled", False) for item in other.items))
+
+        # A rebuilt row is a reopened window: everything starts unticked.
+        panel._ticked.clear()
+        panel.rebuild()
+        app.processEvents()
+        check("R-350 重建（等同重开窗口）后全部未勾选",
+              not any(item.check.isChecked() for item in panel.rows()))
+
+        # 依次发送 sends the ticked commands in list order.
+        sent = []
+        panel.sendRequested.connect(lambda payload, text: sent.append(text))
+        targets = store.items[:2]
+        for item in panel.rows():
+            if item.item["id"] in {entry["id"] for entry in targets}:
+                item.check.setChecked(True)
+        panel.send_all()
+
+        def done():
+            check("R-350 依次发送按勾选顺序逐条发出",
+                  sent == [entry["text"] for entry in targets],
+                  f"{sent} vs {[entry['text'] for entry in targets]}")
+            panel._ticked.clear()
+            panel.rebuild()
+            next_()
+
+        wait(800, done)
 
     def step_maximize_slide(next_):
         """R-153: maximize / restore is instantaneous (slide rejected 2026-11-02)."""
@@ -9999,6 +10107,7 @@ def main() -> int:
     runner.add("R-117 port_labels", step_port_labels)
     runner.add("R-120 dtr_defaults", step_dtr_defaults)
     runner.add("R-127 unchecked_default", step_unchecked_default)
+    runner.add("R-350 tick_is_local", step_tick_is_local)
     runner.add("R-153 maximize_slide", step_maximize_slide)
     runner.add("R-159 switch_hit_area", step_switch_hit_area)
     runner.add("R-160 close_immediate", step_close_immediate)

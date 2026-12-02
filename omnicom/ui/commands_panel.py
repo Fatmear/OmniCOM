@@ -397,7 +397,11 @@ class CommandRow(QWidget):
         self._drag_origin: QPoint | None = None
         self._suppress_send = False
         self.setAcceptDrops(True)
-        self._selection = float(bool(item.get("enabled", False)))
+        # Tick state is deliberately **not** stored in the item (R-350): it is a
+        # per-window scratch selection, so a row is rebuilt unticked and the
+        # panel re-applies its own set in ``rebuild()``.
+        checked = False
+        self._selection = float(checked)
         self._selection_anim = QPropertyAnimation(self, b"selection", self)
         self._selection_anim.setDuration(150)
         self._selection_anim.setEasingCurve(QEasingCurve.OutCubic)
@@ -421,10 +425,12 @@ class CommandRow(QWidget):
         top.addWidget(self.pick)
 
         self.check = QCheckBox()
-        self.check.setChecked(bool(item.get("enabled", False)))
+        self.check.setChecked(checked)
         self.check.setToolTip(tr("cmd.enabled.tip"))
         self.check.toggled.connect(self._animate_selection)
-        self.check.toggled.connect(lambda value: self.toggled.emit(item["id"], value))
+        # The tick is this window's own selection; the panel keeps it in memory
+        # and never writes it to the shared library (R-350).
+        self.check.toggled.connect(self._on_check_toggled)
         top.addWidget(self.check)
 
         text = item.get("text", "")
@@ -480,6 +486,10 @@ class CommandRow(QWidget):
         self.check.setVisible(not active)
         if not active:
             self.pick.setChecked(False)
+
+    def _on_check_toggled(self, value: bool) -> None:
+        """Forward the tick without touching the shared command library."""
+        self.toggled.emit(self.item["id"], value)
 
     def is_picked(self) -> bool:
         return self.pick.isVisible() and self.pick.isChecked()
@@ -887,9 +897,9 @@ class CommandDialog(QDialog):
         self.hex = QCheckBox("HEX")
         self.hex.setChecked(bool(self.item.get("hex")))
         flags.addWidget(self.hex)
-        self.enabled = QCheckBox(tr("cmd.enabled.tip"))
-        self.enabled.setChecked(bool(self.item.get("enabled", False)))
-        flags.addWidget(self.enabled)
+        # No "include in 依次发送" box here any more (R-350): the tick is a
+        # per-window scratch selection, so saving it with the command would be
+        # the cross-window sync the user asked to remove.
         flags.addStretch(1)
         layout.addLayout(flags)
 
@@ -931,7 +941,6 @@ class CommandDialog(QDialog):
             "line_end": self.line_end.currentData(),
             "delay": self.delay.value(),
             "hex": self.hex.isChecked(),
-            "enabled": self.enabled.isChecked(),
         }
 
 
@@ -1089,6 +1098,10 @@ class CommandsPanel(QWidget):
         self.timers: dict[str, QTimer] = {}
         self._collapsed = False
         self._batch = False
+        #: Commands ticked in **this window** (R-350).  Memory only: the tick is
+        #: a scratch selection for 依次发送, so it must not reach the shared
+        #: ``commands.json`` and must not follow another window.
+        self._ticked: set[str] = set()
         #: Groups that "select all" applies to.  ``None`` means every command;
         #: a set may hold several group ids (and ``UNGROUPED``), which is what
         #: makes "only the commands inside this group" possible (R-136).
@@ -1167,24 +1180,39 @@ class CommandsPanel(QWidget):
     def _build_header(self) -> QWidget:
         header = QWidget()
         layout = QHBoxLayout(header)
-        layout.setContentsMargins(5, 6, 6, 6)
-        layout.setSpacing(1)
+        # Seven icons plus the title have to fit the sidebar at a 1000 px window,
+        # where the column is only 280 px wide.  With spacing 1 and 5/6 margins
+        # the header's minimum was 291 px, so the title was elided away (R-052).
+        # Measured: spacing 0 with 4/4 margins leaves the title its full 48 px.
+        layout.setContentsMargins(4, 6, 4, 6)
+        layout.setSpacing(0)
 
         self.chevron = GlyphButton(GlyphButton.CHEVRON_DOWN, self, size=theme.ICON_MD)
         self.chevron.setToolTip(tr("cmd.collapse"))
         self.chevron.clicked.connect(self.toggle_collapsed)
         layout.addWidget(self.chevron)
 
-        self.title = QLabel(tr("cmd.title"))
+        self.title = ElidedLabel(tr("cmd.title"))
         self.title.setStyleSheet(f"color: {theme.INK2}; font-size: 12px; font-weight: 600;")
-        layout.addWidget(self.title)
+        # Eight header icons need 327 px at 1000 px window width, but the sidebar
+        # only gives 280.  An elided title with the full text in its tooltip is
+        # honest; squeezing the icons overflowed the panel (R-052/R-350).
+        self.title.setToolTip(tr("cmd.title"))
+        self.title.setMinimumWidth(0)
+        self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        layout.addWidget(self.title, 1)
 
         self.count = Badge("0")
         layout.addWidget(self.count)
-        layout.addStretch(1)
+        layout.addStretch(0)
 
         self.btn_paste = self._tool(GlyphButton.PASTE, tr("cmd.paste"))
         self.btn_paste.clicked.connect(self.show_drawer)
+        # 依次发送 (R-134/R-350): send the ticked commands one after another in
+        # list order, each with its own delay and line end.  It sits just left
+        # of the paste button, where the user looks for "run the batch".
+        self.btn_sendall = self._tool(GlyphButton.SEND, tr("cmd.sendall"))
+        self.btn_sendall.clicked.connect(self.send_all)
         self.btn_group = self._tool(GlyphButton.FOLDER, tr("cmd.addgroup"))
         self.btn_group.clicked.connect(self.new_group)
         self.btn_import = self._tool(GlyphButton.INBOX, tr("cmd.import"))
@@ -1195,8 +1223,9 @@ class CommandsPanel(QWidget):
         self.btn_add.clicked.connect(lambda: self.open_editor(None))
         self.btn_batch = self._tool(GlyphButton.SELECT, tr("cmd.batch"))
         self.btn_batch.clicked.connect(self.toggle_batch)
-        for button in (self.btn_paste, self.btn_group, self.btn_import,
-                       self.btn_export, self.btn_add, self.btn_batch):
+        for button in (self.btn_sendall, self.btn_paste, self.btn_group,
+                       self.btn_import, self.btn_export, self.btn_add,
+                       self.btn_batch):
             layout.addWidget(button)
 
         header.setObjectName("SideHeader")
@@ -1673,6 +1702,9 @@ class CommandsPanel(QWidget):
                 row.toggled.connect(self.set_enabled)
                 row.moveTo.connect(self.move_item)
                 row.pick.toggled.connect(self._sync_batch_count)
+                # Re-apply this window's own ticks; a rebuilt row starts unticked
+                # because the state is not in the library any more (R-350).
+                row.check.setChecked(entry["id"] in self._ticked)
                 row.dragOut.connect(self._start_drag)
                 row.dropped.connect(self._drop_on_row)
                 if group is None:
@@ -2148,10 +2180,10 @@ class CommandsPanel(QWidget):
         self.sendRequested.emit(payload, description)
 
     def send_all(self) -> None:
-        items = self.store.enabled_items()
+        items = self.ticked_items()
         if not items:
             # New commands start unticked, so "I added one and nothing
-            # happened" is now the default confusion - say what to do (R-127).
+            # happened" is the default confusion - say what to do (R-127).
             self.notify(tr("cmd.sendall.none"), "warn")
             return
         self._queue = list(items)
@@ -2171,13 +2203,27 @@ class CommandsPanel(QWidget):
         self.store.remove(item_id)
 
     def set_enabled(self, item_id: str, enabled: bool) -> None:
-        self.store.update(item_id, {"enabled": enabled}, notify=False)
-        if not hasattr(self, "_selection_save"):
-            self._selection_save = QTimer(self)
-            self._selection_save.setSingleShot(True)
-            self._selection_save.setInterval(250)
-            self._selection_save.timeout.connect(self.store.flush)
-        self._selection_save.start()
+        """Remember a row tick **in this window only** (R-350).
+
+        It used to write ``enabled`` into ``commands.json``, which made one
+        window's tick appear in every other window.  The user asked for that
+        sync to go away, so the selection now lives here as plain memory: no
+        file write, no cross-window propagation, and a reopened window starts
+        unticked.
+        """
+        if enabled:
+            self._ticked.add(item_id)
+        else:
+            self._ticked.discard(item_id)
+
+    def is_ticked(self, item_id: str) -> bool:
+        return item_id in self._ticked
+
+    def ticked_items(self) -> list[dict]:
+        """The ticked commands in list order, which is the send order (R-350)."""
+        if not self._ticked:
+            return []
+        return [item for item in self.store.items if item["id"] in self._ticked]
 
     def open_editor(self, item: dict | None, group_id: str = "") -> None:
         preset: dict | None = None
@@ -2197,8 +2243,10 @@ class CommandsPanel(QWidget):
 
     # ------------------------------------------------------------ retranslate
     def retranslate(self) -> None:
-        self.title.setText(tr("cmd.title"))
+        self.title.set_full_text(tr("cmd.title"))
+        self.title.setToolTip(tr("cmd.title"))
         self.chevron.setToolTip(tr("cmd.collapse"))
+        self.btn_sendall.setToolTip(tr("cmd.sendall"))
         self.btn_paste.setToolTip(tr("cmd.paste"))
         self.btn_add.setToolTip(tr("cmd.add"))
         self.btn_group.setToolTip(tr("cmd.addgroup"))

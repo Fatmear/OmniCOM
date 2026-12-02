@@ -325,8 +325,9 @@ _TABLE: dict[str, tuple[str, str]] = {
     "cmd.edit": ("编辑：行尾 / 延时 / 定时", "Edit: line end / delay / timer"),
     "cmd.delete": ("删除", "Delete"),
     "cmd.deletegroup": ("删除分组", "Delete group"),
-    "cmd.enabled.tip": ("勾选后参与「依次发送」（新命令默认不勾选）",
-                        "Included when sending in order (new commands start unticked)"),
+    "cmd.enabled.tip": ("勾选后点标题栏「依次发送」按顺序发出（只对当前窗口有效，新命令默认不勾选）",
+                        "Ticked commands are sent in order by the header button "
+                        "(this window only; new commands start unticked)"),
     "cmd.sendall.none": ("还没有勾选任何命令，先勾选要依次发送的命令",
                          "Nothing is ticked yet — tick the commands to send"),
     "cmd.note": ("备注", "Note"),

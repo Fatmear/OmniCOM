@@ -75,3 +75,5 @@ Every non-`working` row cites a requirement or ledger id.
 | Core plugins ship, store plugins do not | working | `CORE_PLUGINS` = terminal/transfer only | R-174/R-293 |
 | S-9.6 Update closes every window from the same portable installation | working | Three GUI processes prove isolation; packaged multiwindow installer closes both windows, updates and restarts; L-352 | R-108 |
 | S-9.7 Reopening updates offers a fresh download after deferring a local package | working | Three regressions including deleting the original ZIP; D installation repaired to 1.1.8 plus local fix, bilingual embedded-runtime check passed; not published | R-348/L-355 |
+| S-9.8 Installer workspaces are reclaimed instead of leaking gigabytes | working | Startup + pre-install sweep keeps running installers; 5.2 GB reclaimed from a real install, user data unchanged | R-349/L-356 |
+| S-2.2/2.5 Command ticks are per-window; the header sends them in order | working | Ticks stay out of `commands.json`, a second window never follows, reopening starts unticked; 依次发送 sits left of the paste icon | R-350/L-357 |
