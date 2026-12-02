@@ -5,7 +5,7 @@ Updated: 2026-12-02 (R-348 deferred-update dialog and D installation recovery)
 
 - **Latest request:** repair `D:/OmniCOM-1.1.3-win64/OmniCOM`; after deferring a
   local package, reopening updates must allow downloading the latest version.
-  No new commit, version bump or publication requested this cycle.
+  Committed and pushed as `09eb355`; **no rebuild, version bump or release**.
 - **L-355 / R-348:** new dialogs no longer inherit restart intent from pending;
   recheck resets restart intent and button text; same-dialog defer keeps retry.
 - **Recovery complete:** target was actually 1.1.6 (last successful installer
@@ -19,14 +19,14 @@ Updated: 2026-12-02 (R-348 deferred-update dialog and D installation recovery)
 - **L-353:** the old waiting label was only "还" because a translation entry
   was a string rather than a `(zh, en)` tuple. Both full translations fixed;
   progress now says it is closing windows, not that installation failed.
-- **Version:** remains 1.1.8. Source/tests/context changes are uncommitted.
+- **Version:** remains 1.1.8. R-348 fix is committed (`09eb355`, pushed).
   Public ZIP is unchanged; only the repaired D installation has the local fix.
 
 ## In flight
 
 | When | Area | What changed | Status |
 | --- | --- | --- | --- |
-| 12-02 | update | R-348 implemented and locally deployed; verified, awaiting any requested commit/release | open |
+| 12-02 | update | R-348 committed `09eb355`; locally deployed to the D installation, verified; no release built | done `09eb355` |
 | 12-02 | release | v1.1.8 re-published: asset sha256 dbd4d7bb…, latest restored, empty v1.1.9 removed | shipped 1.1.8 |
 | 12-01 | ui | Keep-awake shared across windows (R-346, L-348) | done |
 | 12-01 | ui | Policy notice reads the active scheme, shown on switch-off only | done |

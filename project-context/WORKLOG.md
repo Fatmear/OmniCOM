@@ -6,9 +6,8 @@ Keep the newest ~40 rows live; move older blocks to `archive/worklog-YYYY.md`.
 
 | When | Area | What changed | Status |
 | --- | --- | --- | --- |
-| 12-02 | repair | D:/OmniCOM-1.1.3-win64/OmniCOM 从实际 1.1.6 恢复至可信 1.1.8 加 R-348 本地修复，16 程序文件备份替换、141 用户文件不变；包内 selftest、双语按钮、121 根随包 CA HTTPS 200；单测 5/5、GUI 31/31、ruff 通过，未提交发布 | open |
-| 12-02 | update | R-348 三项 GUI 回归通过（旧暂存重开、重新检查复位、删除本地包后在线替换）；测试新增诊断已收紧，全部 5/5 重跑通过；已完成本地恢复，待提交 | open |
-| 12-02 | update | R-348：重开更新界面被历史 pending 锁为重启；D 盘安装实际已降至 1.1.6，归档和 Qt 完整；需求、修复及无损恢复均已完成，待提交 | open |
+| 12-02 | repair | D:/OmniCOM-1.1.3-win64/OmniCOM 从实际 1.1.6 恢复至可信 1.1.8 加 R-348 本地修复，16 程序文件备份替换、141 用户文件不变；包内 selftest、双语按钮、121 根随包 CA HTTPS 200 | done `09eb355` |
+| 12-02 | update | R-348：重开更新界面不再被历史 pending 锁为重启，重新检查复位按钮；暂存不再依赖原始 ZIP；三项 GUI 回归 + 更新器单测 5/5、GUI R-107 31/31、ruff 通过 | done `09eb355` |
 | 12-02 | release | 重发 **v1.1.8**（#465775716，191165644 B，`sha256 dbd4d7bb…`）：包内证书 240216 B / 121 根、`assets/cacert.pem` 就位，仅包内根证书也能完成 HTTPS；删除误建的空 v1.1.9，`latest` 回到 v1.1.8 | shipped 1.1.8 |
 | 12-02 | release | 发布 app **v1.1.8**（Release #465775716，191154477 B，`sha256 606bbd9d…`，`latest=v1.1.8`） | shipped 1.1.8 |
 | 12-02 | build | 发布前重建：本地 zip 停在「关掉常亮还弹提示」修复之前，与 HEAD 不一致；重建后包内 self‑test + 更新器验收均通过 | done |
