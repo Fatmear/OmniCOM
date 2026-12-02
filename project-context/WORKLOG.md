@@ -6,7 +6,7 @@ Keep the newest ~40 rows live; move older blocks to `archive/worklog-YYYY.md`.
 
 | When | Area | What changed | Status |
 | --- | --- | --- | --- |
-| 12-02 | update | R-349：启动后台与安装前回收废弃安装器工作区（保留运行中的），成功后释放 job 记录；真实安装清理 5.2 GB（14 工作区 + 旧暂存 + zip），数据不变，selftest/GUI 31/31、单测 8/8 | open |
+| 12-02 | update | R-349：启动后台与安装前回收废弃安装器工作区（保留运行中的），成功后释放 job 记录；真实安装清理 5.2 GB（14 工作区 + 旧暂存 + zip），数据不变，selftest/GUI 31/31、单测 8/8 | done `288b6ce` |
 | 12-02 | repair | D:/OmniCOM-1.1.3-win64/OmniCOM 从实际 1.1.6 恢复至可信 1.1.8 加 R-348 本地修复，16 程序文件备份替换、141 用户文件不变；包内 selftest、双语按钮、121 根随包 CA HTTPS 200 | done `09eb355` |
 | 12-02 | update | R-348：重开更新界面不再被历史 pending 锁为重启，重新检查复位按钮；暂存不再依赖原始 ZIP；三项 GUI 回归 + 更新器单测 5/5、GUI R-107 31/31、ruff 通过 | done `09eb355` |
 | 12-02 | release | 重发 **v1.1.8**（#465775716，191165644 B，`sha256 dbd4d7bb…`）：包内证书 240216 B / 121 根、`assets/cacert.pem` 就位，仅包内根证书也能完成 HTTPS；删除误建的空 v1.1.9，`latest` 回到 v1.1.8 | shipped 1.1.8 |
