@@ -1,25 +1,32 @@
 # Current handoff
-Updated: 2026-12-02 (local v1.1.8 multiwindow updater test build)
+Updated: 2026-12-02 (R-348 deferred-update dialog and D installation recovery)
 
 ## Now
 
-- **Latest user constraints:** user tested the local ZIP successfully and
-  approved **rebuilding, committing and re-publishing v1.1.8** (version stays
-  1.1.8; do not bump to 1.1.9).
+- **Latest request:** repair `D:/OmniCOM-1.1.3-win64/OmniCOM`; after deferring a
+  local package, reopening updates must allow downloading the latest version.
+  No new commit, version bump or publication requested this cycle.
+- **L-355 / R-348:** new dialogs no longer inherit restart intent from pending;
+  recheck resets restart intent and button text; same-dialog defer keeps retry.
+- **Recovery complete:** target was actually 1.1.6 (last successful installer
+  result), not corrupt: pyz CRC and Qt imports passed. Restored 16 program files
+  from verified 1.1.8 ZIP, with this local dialog fix injected into the pyz.
+  141 original user/plugin files unchanged, including post-smoke comparison.
+  Backup and manifest: `.artifacts/recovery-deferred-tv5wc8iw/`.
 - **L-352:** earlier L-351 waited for other processes but never closed them.
   Worker now posts WM_CLOSE to windows of PIDs running from the target runtime,
   then waits for actual exit. No force-kill, no unrelated installation closure.
 - **L-353:** the old waiting label was only "还" because a translation entry
   was a string rather than a `(zh, en)` tuple. Both full translations fixed;
   progress now says it is closing windows, not that installation failed.
-- **Version:** restored from the premature 1.1.9 bump to 1.1.8; READMEs regenerated.
-- **Working tree:** intentionally uncommitted; earlier 1.1.8 remains published.
+- **Version:** remains 1.1.8. Source/tests/context changes are uncommitted.
+  Public ZIP is unchanged; only the repaired D installation has the local fix.
 
 ## In flight
 
 | When | Area | What changed | Status |
 | --- | --- | --- | --- |
-| 12-02 | release | app **v1.1.8** 已发布（#465775716，182 MB，`sha256 606bbd9d…`），`latest=v1.1.8` | shipped 1.1.8 |
+| 12-02 | update | R-348 implemented and locally deployed; verified, awaiting any requested commit/release | open |
 | 12-02 | release | v1.1.8 re-published: asset sha256 dbd4d7bb…, latest restored, empty v1.1.9 removed | shipped 1.1.8 |
 | 12-01 | ui | Keep-awake shared across windows (R-346, L-348) | done |
 | 12-01 | ui | Policy notice reads the active scheme, shown on switch-off only | done |
@@ -29,10 +36,16 @@ Updated: 2026-12-02 (local v1.1.8 multiwindow updater test build)
 
 ## Last verified
 
-- `unittest discover -s tests -p test_update_worker.py`: 2/2 (three real GUI
+- `unittest discover -s tests -p test_update_worker.py`: 5/5 (three dialog
+  regressions including actual staging/deleted original ZIP/online replacement;
+  three real GUI
   processes: two target windows exit normally, other runtime stays alive;
   full closing/failure sentences in both languages).
 - GUI `--only R-107`: 31/31; `--only language`: 6/6; ruff clean.
+- This cycle re-ran R-107 31/31, all five unit tests and full ruff.
+  D runtime `OmniCOM.pyz --selftest` passed; `verify_repaired_install.py`
+  checked actual pyz source, zh/en buttons and CA 121 roots / HTTPS 200 with
+  bundled-only trust. Further probes use isolated data, never user preferences.
 - Packaged installer acceptance passed (`.artifacts/update-selftest.json` ok=true),
   including normal closure of both windows, restart and preserved file hashes.
   Harness repair:
@@ -77,6 +90,8 @@ Updated: 2026-12-02 (local v1.1.8 multiwindow updater test build)
 
 ## Next safe check
 
-1. Nothing pending for this cycle: v1.1.8 is live and `latest` points at it.
+1. R-348 local recovery complete; do not publish or commit unless requested.
+  Published 1.1.8 ZIP is still `dbd4d7bb3bfa990aa3d2e3fd794e011eb45488f6e4223991c50899c30be8c7fb`.
+  Implementation release commit was `8e69a2f`, record commit `e848ca3`.
 2. Before any future publish, confirm `releases/latest` has a ZIP asset - a
    cancelled upload leaves an empty release that can steal the pointer (L-354).

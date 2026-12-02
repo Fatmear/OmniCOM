@@ -3,7 +3,6 @@ Updated: 2026-11-25
 One line per item, append-only by ID; keep `RULED-OUT` / `REVERTED` rows.
 Status: OPEN | FIXED-verified | FIXED-unverified | REVERTED | RULED-OUT
 Search by keyword before investigating; never read it end to end.
-
 - Full write-ups for L-270..L-343: `archive/ledger-detail-2026.md`.
 - Pre-split file, verbatim: `archive/LEDGER-full-2026-11-25.md`.
 - Older settled rows: `archive/ledger-index-2026-early.md`.
@@ -11,6 +10,7 @@ Search by keyword before investigating; never read it end to end.
 
 | ID | Symptom keywords | Area | Status | Conclusion (one line) | Evidence |
 | --- | --- | --- | --- | --- | --- |
+| L-355 | 稍后更新 重开 下载 重启更新 pending deleted local ZIP | update | FIXED-verified | 原 ZIP 删除不影响解压暂存；旧对话框自动恢复 pending 并把下载覆盖成重启，D 盘实际降为 1.1.6。重开/重新检查不再继承旧安装意图；可信 1.1.8 加本地修复恢复 16 文件，141 用户文件不变 | R-348; tests/test_update_worker.py 5/5; GUI R-107 31/31; .artifacts/recovery-deferred-tv5wc8iw/manifest.json; verify_repaired_install.py 双语及包内 CA HTTPS 200 |
 | L-354 | latest 指向没有附件的 release / 更新拿不到包 / 空 release 占位 | release | FIXED-verified | v1.1.9 是上传被取消时留下的空壳（`assets=[]`），但 GitHub 把它算作最新，`releases/latest` 指向它后应用内更新拿到的是没有 ZIP 的版本。发布工具只在**资产上传成功后**才应存在 release：取消上传会留下空发布。修法：删除空 release 与标签，`PATCH {make_latest:"true"}` 把指针移回 v1.1.8，之后重读 `/releases/latest` 并下载资产比对 sha256 | R-108；`.artifacts/fix_latest_pointer.py`（删空壳→latest=v1.1.8→资产 sha256 与本地一致→CA 240216 B→修复标记在包内）；tag 页 200、资产 200、v1.1.7 仍 206 |
 | L-353 | 更新等待只显示一个还字 / 单字符 / translation string index | update | FIXED-verified | `update.install.busy.dialog` 错写成字符串，`tr()` 用语言下标得到 zh=还/en=有。改为双语 tuple，关闭中与失败提示分开；两种语言断言完整句子 | R-033/R-108；`UpdateTextTest` 通过；GUI language 6/6、R-107 31/31；`.artifacts/verify_test_bundle.py` 最终 ZIP 双语及 TLS 通过 |
 | L-352 | 更新仍没关全部窗口 / closeAllWindows / 多进程 / L-351 验证不足 | update | FIXED-verified | L-351 只验证等待与失败提示，不能证明自动关闭；`closeAllWindows()` 仅作用于当前进程。worker 对同目录运行时 PID 的顶层窗口发送正常 WM_CLOSE，再确认进程退出；不强杀，不关闭其他安装。保留 1.1.8，仅本地包，不提交、不发布 | R-108 / S-9.6；`tests/test_update_worker.py` 三真实 GUI 进程验证两个正常退出、外部进程存活；完整打包门禁及包内多窗口安装重启通过；下载目录 test ZIP SHA256 fd8eb6af… |

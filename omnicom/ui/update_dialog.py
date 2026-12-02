@@ -175,8 +175,7 @@ class UpdateDialog(QDialog):
         self._download_thread: threading.Thread | None = None
         self._install_thread: threading.Thread | None = None
         self._installer = None
-        staged = update.pending()
-        self._restart_version = str(staged.get("version") or "") if staged else ""
+        self._restart_version = ""
         self._watcher = watcher
         #: Last percentage written to the download log, so it grows by ~10 %.
         self._logged_percent = -10
@@ -382,6 +381,8 @@ class UpdateDialog(QDialog):
 
     def recheck(self) -> None:
         self.checklog.clear()
+        self._restart_version = ""
+        self._set_install_button(False)
         self._info = {}
         self.render({})
         self.start_check()

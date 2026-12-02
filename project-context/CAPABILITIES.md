@@ -1,5 +1,5 @@
 # Current capabilities
-Updated: 2026-11-25 (cycle: v1.1.7)
+Updated: 2026-12-02 (cycle: v1.1.8 plus uncommitted R-348 local fix)
 
 What the product does **today**. Status is about behaviour, not about code
 existing. Refresh this at every handoff.
@@ -74,3 +74,4 @@ Every non-`working` row cites a requirement or ledger id.
 | Build gate refuses a package whose HTTPS is broken | working | `make_dist._verify_tls()` runs in-bundle | R-342 |
 | Core plugins ship, store plugins do not | working | `CORE_PLUGINS` = terminal/transfer only | R-174/R-293 |
 | S-9.6 Update closes every window from the same portable installation | working | Three GUI processes prove isolation; packaged multiwindow installer closes both windows, updates and restarts; L-352 | R-108 |
+| S-9.7 Reopening updates offers a fresh download after deferring a local package | working | Three regressions including deleting the original ZIP; D installation repaired to 1.1.8 plus local fix, bilingual embedded-runtime check passed; not published | R-348/L-355 |

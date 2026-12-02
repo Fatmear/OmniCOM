@@ -6,6 +6,9 @@ Keep the newest ~40 rows live; move older blocks to `archive/worklog-YYYY.md`.
 
 | When | Area | What changed | Status |
 | --- | --- | --- | --- |
+| 12-02 | repair | D:/OmniCOM-1.1.3-win64/OmniCOM 从实际 1.1.6 恢复至可信 1.1.8 加 R-348 本地修复，16 程序文件备份替换、141 用户文件不变；包内 selftest、双语按钮、121 根随包 CA HTTPS 200；单测 5/5、GUI 31/31、ruff 通过，未提交发布 | open |
+| 12-02 | update | R-348 三项 GUI 回归通过（旧暂存重开、重新检查复位、删除本地包后在线替换）；测试新增诊断已收紧，全部 5/5 重跑通过；已完成本地恢复，待提交 | open |
+| 12-02 | update | R-348：重开更新界面被历史 pending 锁为重启；D 盘安装实际已降至 1.1.6，归档和 Qt 完整；需求、修复及无损恢复均已完成，待提交 | open |
 | 12-02 | release | 重发 **v1.1.8**（#465775716，191165644 B，`sha256 dbd4d7bb…`）：包内证书 240216 B / 121 根、`assets/cacert.pem` 就位，仅包内根证书也能完成 HTTPS；删除误建的空 v1.1.9，`latest` 回到 v1.1.8 | shipped 1.1.8 |
 | 12-02 | release | 发布 app **v1.1.8**（Release #465775716，191154477 B，`sha256 606bbd9d…`，`latest=v1.1.8`） | shipped 1.1.8 |
 | 12-02 | build | 发布前重建：本地 zip 停在「关掉常亮还弹提示」修复之前，与 HEAD 不一致；重建后包内 self‑test + 更新器验收均通过 | done |
@@ -27,19 +30,4 @@ Keep the newest ~40 rows live; move older blocks to `archive/worklog-YYYY.md`.
 | 11-25 | power | 实测确认关闭软件后不残留常亮 (R-343) | done |
 | 11-25 | tls | 随包 CA 证书，修复换机器后 HTTPS 校验失败 (R-342) | done |
 | 11-24 | chart | 记录 chart 1.1.5 重发结果 (R-341) | done |
-| 11-24 | chart | 修复数据来源选择框悬停背景变黑 (R-341) | done |
-| 11-24 | chart | 记录 chart 1.1.5 发布结果与 BOM/CRLF 经验 (R-336) | done |
-| 11-24 | docs | 记录 v1.1.7 第五次重发的资产与发布教训 | done |
-| 11-24 | chart | 刷新 chart 1.1.4 目录哈希，并让发布脚本按内容判定是否重传 | done |
-| 11-24 | chart | 满缓存波形抖动改用 minmax、框选整组拖动、清空数据与清空看板归位 | done |
-| 11-24 | chart | 打开日志后看板错图，日志时间轴毫秒与墙钟优先级 | done |
-| 11-24 | docs | 记录 1.1.7 第四次重发结果与上传中断教训 | done |
-| 11-24 | store | 核心插件改为启用/禁用，修复启用无效与操作时闪现空白小窗 | done |
-| 11-23 | docs | 记录 1.1.7 三次重发结果并补登记 R-301 | done |
-| 11-23 | chart | 把本轮看板修复并入 1.1.7 发布说明 | done |
-| 11-23 | chart | 上架看板 1.1.4（数值颜色映射灯） | done |
-| 11-23 | chart | 指示灯支持数值颜色映射，修复多来源交互并重发 1.1.7 | done |
-| 11-23 | docs | 完成 v1.1.7 重发核验与缺陷交接 | done |
-| 11-23 | core | 修复帮助菜单显示键名与停用插件无法恢复，重发 1.1.7 | done |
-
-Archived: nothing yet (initial rows reconstructed from `git log`, 2026-11-25).
+Archived: older rows in `archive/worklog-2026.md` (initial rows reconstructed from `git log`, 2026-11-25).

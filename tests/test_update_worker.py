@@ -1,16 +1,127 @@
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
+
+from PySide6.QtWidgets import QApplication
 
 from omnicom import i18n, update_worker
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "dist/OmniCOM/runtime/python.exe"
+
+
+class UpdateDialogTest(unittest.TestCase):
+    app: QApplication
+
+    @classmethod
+    def setUpClass(cls):
+        app = QApplication.instance() or QApplication([])
+        assert isinstance(app, QApplication)
+        cls.app = app
+
+    def test_reopened_dialog_offers_download_despite_old_pending(self):
+        from omnicom import update
+        from omnicom.ui.update_dialog import UpdateDialog
+
+        info = {"available": True, "version": "9.0.0",
+                "asset_url": "https://example.invalid/new.zip"}
+        for staged in ({"version": "1.1.6", "source": "old-stage"}, None):
+            with (
+                self.subTest(staged=staged),
+                patch.object(update, "pending", return_value=staged),
+            ):
+                dialog = UpdateDialog(info=info)
+                try:
+                    self.assertEqual(dialog._restart_version, "")
+                    self.assertEqual(dialog.btn_install.text(),
+                                     i18n.tr("update.install"))
+                    self.assertTrue(dialog.btn_install.isEnabled())
+                finally:
+                    dialog.close()
+
+    def test_recheck_resets_deferred_install_intent(self):
+        from omnicom.ui.update_dialog import UpdateDialog
+
+        dialog = UpdateDialog(info={})
+        try:
+            dialog._restart_version = "1.1.6"
+            dialog._on_deferred()
+            self.assertEqual(dialog.btn_install.text(),
+                             i18n.tr("update.restart.action"))
+            with patch.object(dialog, "start_check") as check:
+                dialog.recheck()
+                check.assert_called_once()
+            dialog.render({"available": True, "version": "9.0.0",
+                           "asset_url": "https://example.invalid/new.zip"})
+            self.assertEqual(dialog._restart_version, "")
+            self.assertEqual(dialog.btn_install.text(),
+                             i18n.tr("update.install"))
+        finally:
+            dialog.close()
+
+    def test_deleted_local_zip_can_be_replaced_by_online_download(self):
+        from omnicom import update
+        from omnicom.ui.update_dialog import UpdateDialog
+
+        with tempfile.TemporaryDirectory(dir=ROOT / ".artifacts") as folder:
+            base = Path(folder)
+            updates = base / "updates"
+            updates.mkdir()
+            packages = []
+            for version in ("1.1.6", "9.0.0"):
+                inner = io.BytesIO()
+                with zipfile.ZipFile(inner, "w") as archive:
+                    archive.writestr("omnicom/__init__.py",
+                                     f'__version__ = "{version}"')
+                package = base / f"{version}.zip"
+                with zipfile.ZipFile(package, "w") as archive:
+                    archive.writestr("OmniCOM/OmniCOM.pyz", inner.getvalue())
+                packages.append(package)
+            info = {"available": True, "version": "9.0.0",
+                    "asset_url": "https://example.invalid/new.zip"}
+            with patch.object(update, "updates_dir",
+                              return_value=str(updates)):
+                result = update.stage_local(str(packages[0]))
+                packages[0].unlink()
+                pending = update.pending()
+                assert pending is not None
+                self.assertEqual(pending["version"], "1.1.6")
+                self.assertTrue(Path(result["source"]).is_dir())
+                old_dialog = UpdateDialog(info=info)
+                old_dialog._restart_version = "1.1.6"
+                old_dialog._on_deferred()
+                old_dialog.reject()
+                dialog = UpdateDialog(info=info)
+                staged_versions: list[str] = []
+                dialog.staged.disconnect(dialog._on_staged)
+                dialog.staged.connect(staged_versions.append)
+                try:
+                    with patch.object(
+                        update, "download", return_value=str(packages[1]),
+                    ) as download:
+                        dialog.install()
+                        thread = dialog._download_thread
+                        assert thread is not None
+                        thread.join(timeout=10)
+                        self.assertFalse(thread.is_alive())
+                        self.app.processEvents()
+                        assert download.call_args is not None
+                        self.assertEqual(download.call_args.args[0],
+                                         info["asset_url"])
+                    self.assertEqual(staged_versions, ["9.0.0"])
+                    pending = update.pending()
+                    assert pending is not None
+                    self.assertEqual(pending["version"], "9.0.0")
+                finally:
+                    dialog._finish_download()
+                    dialog.close()
 
 
 class UpdateTextTest(unittest.TestCase):
