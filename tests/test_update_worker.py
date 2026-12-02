@@ -1,9 +1,12 @@
 import io
 import json
 import os
+import queue
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -122,6 +125,103 @@ class UpdateDialogTest(unittest.TestCase):
                 finally:
                     dialog._finish_download()
                     dialog.close()
+
+
+class UpdateCleanupTest(unittest.TestCase):
+    def test_prune_removes_abandoned_workspaces_only(self):
+        from omnicom import update
+
+        with tempfile.TemporaryDirectory(dir=ROOT / ".artifacts") as folder:
+            base = Path(folder).resolve()
+            updates = base / "updates"
+            updates.mkdir()
+
+            def workspace(name: str, age: float, pid: int = 0) -> Path:
+                folder_path = updates / name
+                folder_path.mkdir()
+                (folder_path / "runtime").mkdir()
+                (folder_path / "runtime/python.exe").write_bytes(b"copy")
+                if pid is not None:
+                    (folder_path / "job.json").write_text(
+                        json.dumps({"pid": pid, "target": str(base)}),
+                        encoding="utf-8")
+                stamp = time.time() - age
+                for path in (folder_path, folder_path / "job.json"):
+                    if path.exists():
+                        os.utime(path, (stamp, stamp))
+                return folder_path
+
+            stale = workspace("installer-stale", 2 * 60 * 60)
+            fresh = workspace("installer-fresh", 5)
+            with patch.object(update, "updates_dir", return_value=str(updates)):
+                removed = update.prune_workspaces(
+                    keep=updates / "installer-fresh")
+            self.assertEqual(removed, ["installer-stale"])
+            self.assertFalse(stale.exists())
+            self.assertTrue(fresh.exists())
+
+    def test_prune_never_removes_a_running_installer(self):
+        from omnicom import update
+
+        with tempfile.TemporaryDirectory(dir=ROOT / ".artifacts") as folder:
+            updates = Path(folder) / "updates"
+            updates.mkdir()
+            live = updates / "installer-running"
+            live.mkdir()
+            (live / "job.json").write_text(
+                json.dumps({"pid": os.getpid()}), encoding="utf-8")
+            old = time.time() - 2 * 60 * 60
+            os.utime(live / "job.json", (old, old))
+            with (
+                patch.object(update, "updates_dir", return_value=str(updates)),
+                patch.object(update, "_alive", return_value=True),
+            ):
+                self.assertEqual(update.prune_workspaces(), [])
+            self.assertTrue(live.exists())
+
+    def test_successful_install_drops_job_so_the_next_launch_reclaims_it(self):
+        from omnicom import update
+
+        workspace = Path(tempfile.mkdtemp(prefix="installer-",
+                                          dir=ROOT / ".artifacts"))
+        try:
+            (workspace / "job.json").write_text('{"pid": 1}', encoding="utf-8")
+            messages = queue.Queue()
+            messages.put(b"VISIBLE")
+            process = _FakeProcess()
+            installer = update.Installer(process, workspace, messages)
+            installer.confirm()
+            self.assertEqual(process.stdin.written, b"INSTALL\n")
+            self.assertFalse((workspace / "job.json").exists())
+        finally:
+            shutil.rmtree(workspace, ignore_errors=True)
+
+
+class _FakeProcess:
+    """Minimal stand-in for ``subprocess.Popen`` used by ``Installer``."""
+
+    def __init__(self) -> None:
+        self.stdin = _FakeStdin()
+
+    def poll(self):
+        return 0
+
+
+class _FakeStdin:
+    """Collects what was written, because ``BytesIO`` refuses reads once closed."""
+
+    def __init__(self) -> None:
+        self.written = b""
+
+    def write(self, data: bytes) -> int:
+        self.written += data
+        return len(data)
+
+    def flush(self) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
 
 
 class UpdateTextTest(unittest.TestCase):

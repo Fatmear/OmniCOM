@@ -10,6 +10,7 @@ Search by keyword before investigating; never read it end to end.
 
 | ID | Symptom keywords | Area | Status | Conclusion (one line) | Evidence |
 | --- | --- | --- | --- | --- | --- |
+| L-356 | 更新目录越来越大 磁盘占满 installer 工作区 4.5GB staged zip 残留 | update | FIXED-verified | 每次更新的 `launch_installer()` 都会把整份便携运行时复制进 `updates/installer-<rand>/` 才能替换被占用的 DLL，而**成功路径从未删除它**；D 目录累积 14 份共 4.5 GB，另有 `staged-1.1.3/1.1.4`（99 MB×2）与 3 个下载 zip。修法：`prune_workspaces()` 在启动后（线程中）与每次 `launch_installer()` 前回收——工作区需 `job.json` 超过 30 min 且启动它的 pid 已退出，运行中的与 `keep=` 永不删除；确认安装后删除 `job.json`，下次启动即可回收该份 | R-349 / S-9.8；`tests/test_update_worker.py` 8/8（含「运行中不删」「失败清理不抛」「confirm 后释放 job」）；真实安装清理 23 项 5.2 GB，`commands.json`/`settings.ini`/插件不变，`--selftest` 与 GUI R-107 31/31 通过 |
 | L-355 | 稍后更新 重开 下载 重启更新 pending deleted local ZIP | update | FIXED-verified | 原 ZIP 删除不影响解压暂存；旧对话框自动恢复 pending 并把下载覆盖成重启，D 盘实际降为 1.1.6。重开/重新检查不再继承旧安装意图；可信 1.1.8 加本地修复恢复 16 文件，141 用户文件不变 | R-348; tests/test_update_worker.py 5/5; GUI R-107 31/31; .artifacts/recovery-deferred-tv5wc8iw/manifest.json; verify_repaired_install.py 双语及包内 CA HTTPS 200 |
 | L-354 | latest 指向没有附件的 release / 更新拿不到包 / 空 release 占位 | release | FIXED-verified | v1.1.9 是上传被取消时留下的空壳（`assets=[]`），但 GitHub 把它算作最新，`releases/latest` 指向它后应用内更新拿到的是没有 ZIP 的版本。发布工具只在**资产上传成功后**才应存在 release：取消上传会留下空发布。修法：删除空 release 与标签，`PATCH {make_latest:"true"}` 把指针移回 v1.1.8，之后重读 `/releases/latest` 并下载资产比对 sha256 | R-108；`.artifacts/fix_latest_pointer.py`（删空壳→latest=v1.1.8→资产 sha256 与本地一致→CA 240216 B→修复标记在包内）；tag 页 200、资产 200、v1.1.7 仍 206 |
 | L-353 | 更新等待只显示一个还字 / 单字符 / translation string index | update | FIXED-verified | `update.install.busy.dialog` 错写成字符串，`tr()` 用语言下标得到 zh=还/en=有。改为双语 tuple，关闭中与失败提示分开；两种语言断言完整句子 | R-033/R-108；`UpdateTextTest` 通过；GUI language 6/6、R-107 31/31；`.artifacts/verify_test_bundle.py` 最终 ZIP 双语及 TLS 通过 |
@@ -135,12 +136,6 @@ Search by keyword before investigating; never read it end to end.
 | L-333 | 打开日志错图 / WebEngine右键Reload恢复 | log | FIXED-verified | 新证据（user, 2026-11-24）：此前候选仍无效，右键页面Reload后恢复。原clear_data已清_sent，先前“缺少清零”根因撤回；桩测试不能证明真实加载问题。 | archive/ledger-detail-2026.md (L-333) |
 | L-336 | 满缓存后曲线边刷新边变形 | chart | OPEN | 2026-11-24 用户反证：同组数据的两张截图波形不同；用户确认没有缩放，但截图时间不同，所以横轴510–690与480–660的差异本身不是故障证据。原 minmax 已彻底解决的结论撤回；下面旧实验只证明特定负载的帧间像素变化。 | archive/ledger-detail-2026.md (L-336) |
 | L-337 | 看板框选与整组拖动 | chart | FIXED-verified | R-337：新增 `state.selection`（多选）与 `hookMarquee()`：在 `#canvas`/`#surface` 空白处左键按下开始框选，选框挂在 `#surface` 内容层（随滚动跟随），相交即选中；Ctrl 追加/切换；空白单击清空。 | archive/ledger-detail-2026.md (L-337) |
-| L-338 | / L-339 清空数据与清空看板 | chart | FIXED-verified | R-338：顶栏新增「清空数据」，直接调用既有 `clear_data()`（清采样、保留卡片），与「清空看板」互补。证据：点击真实按钮后页面 `retained` 全为 0，卡片数不变。 | archive/ledger-detail-2026.md (L-338) |
-| L-340 | v1.1.7 第五次重发 | chart | FIXED-verified | 内容：R-336 minmax 采样、R-337 框选整组拖动、R-338 清空数据、R-339 清空看板入菜单， | archive/ledger-detail-2026.md (L-340) |
-| L-341 | 数据来源选择框悬停背景变黑 | ui | FIXED-verified | 根因：`SourceDelegate.paint()` 把 `theme.WASH_HOVER` / `theme.LINE_STRONG` 直接交给 `QColor`。这两个令牌是 Qt 样式表形式 `rgba(18, 26, 43, 14)`（alpha 0-255），`QColor` 完全无法解析，返回 `isValid()==F… | archive/ledger-detail-2026.md (L-341) |
-| L-342 | 换电脑后检查更新报 SSL 证书校验失败 | tls | FIXED-verified | 根因：便携包用官方 CPython embeddable 运行时，`python313._pth` 关闭了 `site`，所以用户 site-packages 里的 `certifi` 不可见；运行时只带 `_ssl.pyd` + `libssl-3.dll`，没有任何 CA 证书。开发机能通是因为 Windows 上 OpenSSL… | archive/ledger-detail-2026.md (L-342) |
-| L-343 | 关闭软件后屏幕是否仍常亮 | power | FIXED-verified | 用户确认：在软件里开了「保持屏幕常亮」，关掉软件后屏幕不应继续常亮。 | archive/ledger-detail-2026.md (L-343) |
-
 ## Open / do-not-retry quick list
 
 Filter the table above instead of reading these; they are repeated here

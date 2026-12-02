@@ -225,3 +225,11 @@ Same columns; nothing was changed or dropped.
 | L-234 | 看板要加进度条控件 | chart | FIXED-verified | 新控件必须同时改六处，缺一处就是「重启后设置丢失」或「打包校验失败」：① `plugin.py` 的 `KINDS`/`DEFAULT_SIZE`/`_KIND_LABELS`（`retranslate()` 遍历 `KINDS` 所以自动跟着走）；② 调色板的 `_on_kind_changed`——进度条没有 min/max 就没有… | `plugin_selftest` 124 checks / R-172 7 项（实测像素宽度：5/10→50%、7.… |
 | L-235 | 搜索结果点全屏还是卡（用户猜是「自动滚动到最新」） | ui | FIXED-verified | 用户的假设和我的第一直觉都是错的。实测 2000 条命中：`set_fullscreen(True)` 2339.7 ms，关掉跟随只降到 1615.2 ms（跟随约占 31%），单独 `sizeHint()` × 2000 = 242 ms。逐项计时把锅定在 `ResultDelegate.sizeHint()`：它每行都 `QTex… | `tools/ui_selftest.py` R-175 5 项（`document` 被 patch 后计数为 0… |
 | L-236 | 「保持屏幕常亮的开关关了，屏幕怎么还是常亮」 | power | FIXED-verified | 不是本软件的 bug。`powercfg /q SCHEME_CURRENT SUB_VIDEO VIDEOIDLE` 显示 AC=0 / DC=0（方案 `dbc4823a-… LeagSoftPowerScheme`），也就是 Windows 自己就设成了「从不关闭显示器」，`STANDBYIDLE` 也是 0——这种情况下开关开与… | DISPLAY]` 在没请求前就已置位，说明另有进程/策略持有。改法不是去改系统，而是把真相说出来：新增 `power… |
+
+## Moved from the live ledger (2026-12-02)
+
+| L-338 | / L-339 清空数据与清空看板 | chart | FIXED-verified | R-338：顶栏新增「清空数据」，直接调用既有 `clear_data()`（清采样、保留卡片），与「清空看板」互补。证据：点击真实按钮后页面 `retained` 全为 0，卡片数不变。 | archive/ledger-detail-2026.md (L-338) |
+| L-340 | v1.1.7 第五次重发 | chart | FIXED-verified | 内容：R-336 minmax 采样、R-337 框选整组拖动、R-338 清空数据、R-339 清空看板入菜单， | archive/ledger-detail-2026.md (L-340) |
+| L-341 | 数据来源选择框悬停背景变黑 | ui | FIXED-verified | 根因：`SourceDelegate.paint()` 把 `theme.WASH_HOVER` / `theme.LINE_STRONG` 直接交给 `QColor`。这两个令牌是 Qt 样式表形式 `rgba(18, 26, 43, 14)`（alpha 0-255），`QColor` 完全无法解析，返回 `isValid()==F… | archive/ledger-detail-2026.md (L-341) |
+| L-342 | 换电脑后检查更新报 SSL 证书校验失败 | tls | FIXED-verified | 根因：便携包用官方 CPython embeddable 运行时，`python313._pth` 关闭了 `site`，所以用户 site-packages 里的 `certifi` 不可见；运行时只带 `_ssl.pyd` + `libssl-3.dll`，没有任何 CA 证书。开发机能通是因为 Windows 上 OpenSSL… | archive/ledger-detail-2026.md (L-342) |
+| L-343 | 关闭软件后屏幕是否仍常亮 | power | FIXED-verified | 用户确认：在软件里开了「保持屏幕常亮」，关掉软件后屏幕不应继续常亮。 | archive/ledger-detail-2026.md (L-343) |

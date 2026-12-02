@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import threading
 
 
 def _console_is_ours(process_count: int, handle: int) -> bool:
@@ -97,6 +98,26 @@ def prepare_webengine() -> bool:
     return webengine.prepare()
 
 
+def _reclaim_update_space() -> None:
+    """Delete abandoned installer workspaces once the window is up (L-356).
+
+    Each update leaves a full copy of the portable runtime behind (hundreds of
+    megabytes).  There is no moment during an update where that copy can be
+    removed safely, so the next launch does it - off the GUI thread, and only
+    for workspaces whose launching window is gone.
+    """
+    from .. import update
+
+    def work() -> None:
+        try:
+            update.prune_workspaces()
+        except Exception:
+            return                      # housekeeping must never surface
+
+    threading.Thread(target=work, name="omnicom-update-cleanup",
+                     daemon=True).start()
+
+
 def run(argv: list[str] | None = None, demo: bool = False) -> int:
     from PySide6.QtCore import Qt, QTimer
     from PySide6.QtGui import QIcon
@@ -132,6 +153,7 @@ def run(argv: list[str] | None = None, demo: bool = False) -> int:
     window.schedule_update_check()
     window.raise_()
     window.activateWindow()
+    _reclaim_update_space()
     QTimer.singleShot(0, lambda: _show_update_result(window))
     return app.exec()
 

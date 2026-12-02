@@ -30,6 +30,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -490,6 +491,93 @@ def result_path() -> Path:
     return Path(updates_dir()) / "result.json"
 
 
+#: A finished installer workspace keeps a *full copy* of the portable runtime
+#: (hundreds of MB) so it can survive the bundle it is replacing.  Nothing ever
+#: deleted them: one real install carried 14 leftovers totalling 4.5 GB and the
+#: disk ran out of room (L-356).
+WORKSPACE_PREFIX = "installer-"
+#: Age before a leftover workspace counts as abandoned.  Deliberately generous:
+#: an installer that is merely slow must never lose its own files.
+WORKSPACE_STALE_SECONDS = 30 * 60
+
+
+def _alive(pid: int) -> bool:
+    """True when ``pid`` is still a live process.
+
+    ``OpenProcess`` succeeds for a killed child whose parent still holds the
+    handle, so the exit code has to be asked for explicitly (L-143).
+    """
+    if pid <= 0 or sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int,
+                                       ctypes.c_ulong]
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        kernel.GetExitCodeProcess.argtypes = [ctypes.c_void_p,
+                                             ctypes.POINTER(ctypes.c_ulong)]
+        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel.OpenProcess(0x1000, 0, pid)   # QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == 259                  # STILL_ACTIVE
+        finally:
+            kernel.CloseHandle(handle)
+    except Exception:
+        return False
+
+
+def _workspace_owner(folder: Path) -> int:
+    """PID recorded in a workspace ``job.json``, or 0 when unreadable."""
+    try:
+        job = json.loads((folder / "job.json").read_text(encoding="utf-8"))
+        return int(job.get("pid") or 0)
+    except (OSError, ValueError, TypeError):
+        return 0
+
+
+def prune_workspaces(keep: str | Path | None = None,
+                     now: float | None = None) -> list[str]:
+    """Delete abandoned installer workspaces and return their names.
+
+    A workspace is abandoned when the window that started the installer is gone
+    **and** its ``job.json`` is older than :data:`WORKSPACE_STALE_SECONDS`.  The
+    live workspace (``keep``) is never touched, and a folder that cannot be
+    removed is left for the next launch: cleanup must never break start-up.
+    """
+    root = Path(updates_dir())
+    protected = Path(keep).resolve() if keep else None
+    moment = time.time() if now is None else now
+    removed: list[str] = []
+    try:
+        candidates = [item for item in root.iterdir()
+                      if item.is_dir() and item.name.startswith(WORKSPACE_PREFIX)]
+    except OSError:
+        return removed
+    for folder in candidates:
+        try:
+            if protected is not None and folder.resolve() == protected:
+                continue
+            job = folder / "job.json"
+            stamp = job if job.is_file() else folder
+            if moment - stamp.stat().st_mtime < WORKSPACE_STALE_SECONDS:
+                continue
+            if job.is_file() and _alive(_workspace_owner(folder)):
+                continue
+            shutil.rmtree(folder, ignore_errors=True)
+            if not folder.exists():
+                removed.append(folder.name)
+        except OSError:
+            continue
+    return removed
+
+
 def take_result() -> dict | None:
     path = result_path()
     claimed = path.with_name(f"result-{os.getpid()}.json")
@@ -522,6 +610,20 @@ class Installer:
         self.process.stdin.close()
         if self.messages.get(timeout=60).strip() != b"VISIBLE":
             raise OSError("Installer progress window did not become ready")
+        self.release_file_lock()
+
+    def release_file_lock(self) -> None:
+        """Let a *later* launch collect this workspace without touching it now.
+
+        On Windows the installer's ``worker.py`` is the file that keeps being
+        read while it runs, so removing the folder from here would fail anyway.
+        Instead, drop the job record: without it :func:`prune_workspaces` treats
+        the folder as abandoned once it is old enough, so the next launch
+        reclaims it (L-356).  Nothing is deleted while the worker may still need
+        its own files.
+        """
+        with contextlib.suppress(OSError):
+            (self.workspace / "job.json").unlink()
 
     def cancel(self):
         if self.process.poll() is None:
@@ -541,7 +643,11 @@ def launch_installer(bundle_dir: str | None = None,
     if data is None:
         raise OSError("No staged update")
     target = Path(bundle_dir or paths.app_dir()).resolve()
-    workspace = Path(tempfile.mkdtemp(prefix="installer-", dir=updates_dir()))
+    # Every installer leaves a full runtime copy behind; sweep the abandoned
+    # ones before adding another (L-356).
+    prune_workspaces()
+    workspace = Path(tempfile.mkdtemp(prefix=WORKSPACE_PREFIX,
+                                      dir=updates_dir()))
     process = None
     try:
         script = workspace / "worker.py"
