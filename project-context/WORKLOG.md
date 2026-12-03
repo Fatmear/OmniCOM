@@ -6,6 +6,7 @@ Keep the newest ~40 rows live; move older blocks to `archive/worklog-YYYY.md`.
 
 | When | Area | What changed | Status |
 | --- | --- | --- | --- |
+| 12-02 | ui | R-351：计数徽章重新紧贴标题；「依次发送」右键菜单可切一次/循环，勾选当前模式，可停止循环；标题可压缩避免头部溢出 | open |
 | 12-02 | ui | R-350：扩展命令勾选改为窗口内临时集合（不写 commands.json、不多窗口同步、重开未勾选）；头部粘贴图标左侧新增「依次发送」入口；标题可省略避免 8 图标溢出侧栏 | done |
 | 12-02 | update | R-349：启动后台与安装前回收废弃安装器工作区（保留运行中的），成功后释放 job 记录；真实安装清理 5.2 GB（14 工作区 + 旧暂存 + zip），数据不变，selftest/GUI 31/31、单测 8/8 | done `288b6ce` |
 | 12-02 | repair | D:/OmniCOM-1.1.3-win64/OmniCOM 从实际 1.1.6 恢复至可信 1.1.8 加 R-348 本地修复，16 程序文件备份替换、141 用户文件不变；包内 selftest、双语按钮、121 根随包 CA HTTPS 200 | done `09eb355` |

@@ -5406,6 +5406,7 @@ def main() -> int:
         for item in panel.rows():
             if item.item["id"] in {entry["id"] for entry in targets}:
                 item.check.setChecked(True)
+        panel.set_send_mode(False)
         panel.send_all()
 
         def done():
@@ -5417,6 +5418,90 @@ def main() -> int:
             next_()
 
         wait(800, done)
+
+    def step_send_loop(next_):
+        """R-351: loop mode lives in the send button's context menu only."""
+        from omnicom.i18n import tr
+
+        panel = window.commands_panel
+        panel._ticked.clear()
+        panel.rebuild()
+        app.processEvents()
+
+        # 1. The badge must stay glued to the title (it drifted to the icons
+        #    when the title owned the stretch factor).
+        for width in (1000, 1440):
+            window.resize(width, 820)
+            app.processEvents()
+            title, count = panel.title, panel.count
+            gap = count.x() - (title.x() + title.width())
+            check(f"R-351 计数徽章紧贴标题（{width} px）", gap <= 2, str(gap))
+        window.resize(1440, 820)
+        window.reset_layout()
+        app.processEvents()
+
+        # 2. The mode is chosen from a right-click menu, with the active row ticked,
+        #    and it must not show on the button itself.
+        panel.set_send_mode(False)
+        visible_before = panel.btn_sendall.toolTip()
+        once_menu = panel.build_send_mode_menu()
+        once = [(action.text(), action.isChecked())
+                for action in once_menu.actions() if action.isCheckable()]
+        once_menu.deleteLater()
+        panel.set_send_mode(True)
+        loop_menu = panel.build_send_mode_menu()
+        loop = [(action.text(), action.isChecked())
+                for action in loop_menu.actions() if action.isCheckable()]
+        loop_menu.deleteLater()
+        check("R-351 右键菜单只有两个可选模式且恰好勾选当前模式",
+              len(once) == 2 and [c for _t, c in once].count(True) == 1
+              and [c for _t, c in once] != [c for _t, c in loop],
+              f"once={once} loop={loop}")
+        check("R-351 发送按钮本身不显示发送模式",
+              panel.btn_sendall.toolTip() == visible_before
+              and tr("cmd.sendall") == panel.btn_sendall.toolTip(),
+              panel.btn_sendall.toolTip())
+
+        # 3. Once mode stops by itself; loop mode keeps repeating; stop works.
+        sent = []
+        panel.sendRequested.connect(lambda payload, text: sent.append(text))
+        for row in panel.rows()[:1]:
+            row.check.setChecked(True)
+        panel.set_send_mode(False)
+        panel.send_all()
+        QTest.qWait(400)
+        once_count = len(sent)
+        check("R-351 一次模式发完就停", once_count == 1
+              and panel._loop_armed is False, str(once_count))
+
+        sent.clear()
+        panel.set_send_mode(True)
+        panel.send_all()
+        QTest.qWait(900)
+        loop_count = len(sent)
+        check("R-351 循环模式持续重复发送", loop_count >= 3 and panel._loop_armed,
+              str(loop_count))
+        panel.stop_sending()
+        QTest.qWait(400)
+        stopped_at = len(sent)
+        QTest.qWait(400)
+        check("R-351 停止后不再发送", len(sent) == stopped_at
+              and panel._loop_armed is False, f"{stopped_at} -> {len(sent)}")
+
+        # 4. Unticking everything mid-loop stops it instead of spinning forever.
+        sent.clear()
+        panel.set_send_mode(True)
+        panel.send_all()
+        QTest.qWait(300)
+        panel._ticked.clear()
+        QTest.qWait(700)
+        check("R-351 勾选清空后循环自动停止（不空转）",
+              panel._loop_armed is False, str(panel._loop_armed))
+
+        panel.set_send_mode(False)
+        panel._ticked.clear()
+        panel.rebuild()
+        next_()
 
     def step_maximize_slide(next_):
         """R-153: maximize / restore is instantaneous (slide rejected 2026-11-02)."""
@@ -10108,6 +10193,7 @@ def main() -> int:
     runner.add("R-120 dtr_defaults", step_dtr_defaults)
     runner.add("R-127 unchecked_default", step_unchecked_default)
     runner.add("R-350 tick_is_local", step_tick_is_local)
+    runner.add("R-351 send_loop", step_send_loop)
     runner.add("R-153 maximize_slide", step_maximize_slide)
     runner.add("R-159 switch_hit_area", step_switch_hit_area)
     runner.add("R-160 close_immediate", step_close_immediate)

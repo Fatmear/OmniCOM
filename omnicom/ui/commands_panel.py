@@ -15,6 +15,7 @@ from PySide6.QtCore import (
     QPoint,
     QPropertyAnimation,
     QRectF,
+    QSize,
     Qt,
     QTimer,
     Signal,
@@ -346,6 +347,16 @@ class ElidedLabel(QLabel):
     def set_full_text(self, text: str) -> None:
         self._full = text
         self.setText(text)
+
+    def minimumSizeHint(self) -> QSize:
+        """Allow shrinking below the text width (the paint event elides it).
+
+        ``QLabel`` reports the full text width as its *minimum*, so the command
+        header's minimum width stayed 327 px in English and overflowed the
+        280 px sidebar even though the title knew how to elide it (R-052).
+        Shadowing the hint keeps ``sizeHint`` (the preferred width) intact.
+        """
+        return QSize(0, super().minimumSizeHint().height())
 
     def paintEvent(self, event) -> None:
         try:
@@ -1102,6 +1113,12 @@ class CommandsPanel(QWidget):
         #: a scratch selection for 依次发送, so it must not reach the shared
         #: ``commands.json`` and must not follow another window.
         self._ticked: set[str] = set()
+        #: 依次发送 mode, selected from the button's context menu (R-351).
+        #: ``False`` = send the ticked commands once, ``True`` = keep looping.
+        self._send_loop = False
+        #: True while a looping run is in progress, so it can be stopped.
+        self._loop_armed = False
+        self._queue: list[dict] = []
         #: Groups that "select all" applies to.  ``None`` means every command;
         #: a set may hold several group ids (and ``UNGROUPED``), which is what
         #: makes "only the commands inside this group" possible (R-136).
@@ -1195,16 +1212,22 @@ class CommandsPanel(QWidget):
         self.title = ElidedLabel(tr("cmd.title"))
         self.title.setStyleSheet(f"color: {theme.INK2}; font-size: 12px; font-weight: 600;")
         # Eight header icons need 327 px at 1000 px window width, but the sidebar
-        # only gives 280.  An elided title with the full text in its tooltip is
-        # honest; squeezing the icons overflowed the panel (R-052/R-350).
+        # only gives 280.  The title therefore shrinks, but it must shrink to the
+        # **left of** the count badge: giving the title the stretch factor pushed
+        # the badge away until it hugged the send button (user report 2026-12-02).
         self.title.setToolTip(tr("cmd.title"))
         self.title.setMinimumWidth(0)
-        self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        layout.addWidget(self.title, 1)
+        # ``Preferred`` (not ``Ignored``): the title asks for its text width and
+        # gives space back only when the icons need it.  ``Ignored`` means "grab
+        # as much as possible", which is exactly what pushed the badge right.
+        self.title.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        layout.addWidget(self.title)
 
         self.count = Badge("0")
         layout.addWidget(self.count)
-        layout.addStretch(0)
+        # All the flexible space lives between the count and the icon strip, so
+        # the number stays glued to the title at every window width.
+        layout.addStretch(1)
 
         self.btn_paste = self._tool(GlyphButton.PASTE, tr("cmd.paste"))
         self.btn_paste.clicked.connect(self.show_drawer)
@@ -1213,6 +1236,12 @@ class CommandsPanel(QWidget):
         # of the paste button, where the user looks for "run the batch".
         self.btn_sendall = self._tool(GlyphButton.SEND, tr("cmd.sendall"))
         self.btn_sendall.clicked.connect(self.send_all)
+        # The one-shot/loop choice lives **only** here, never on the button face
+        # (R-351): left click always sends the current mode, right click picks it.
+        self.btn_sendall.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.btn_sendall.customContextMenuRequested.connect(
+            lambda pos: self.send_mode_menu(
+                self.btn_sendall.mapToGlobal(pos)))
         self.btn_group = self._tool(GlyphButton.FOLDER, tr("cmd.addgroup"))
         self.btn_group.clicked.connect(self.new_group)
         self.btn_import = self._tool(GlyphButton.INBOX, tr("cmd.import"))
@@ -2180,6 +2209,7 @@ class CommandsPanel(QWidget):
         self.sendRequested.emit(payload, description)
 
     def send_all(self) -> None:
+        """Send the ticked commands once, or keep looping (R-351)."""
         items = self.ticked_items()
         if not items:
             # New commands start unticked, so "I added one and nothing
@@ -2187,14 +2217,71 @@ class CommandsPanel(QWidget):
             self.notify(tr("cmd.sendall.none"), "warn")
             return
         self._queue = list(items)
+        self._loop_armed = bool(self._send_loop)
         self._send_next()
 
     def _send_next(self) -> None:
-        if not getattr(self, "_queue", None):
+        if self._loop_armed and not self._queue:
+            # A loop restarts from the current tick set, so unticking a command
+            # during the loop is honoured on the next round instead of being
+            # sent forever (R-351).
+            fresh = self.ticked_items()
+            if not fresh:
+                self.stop_sending(notify=tr("cmd.sendloop.empty"))
+                return
+            self._queue = list(fresh)
+        if not self._queue:
+            self._loop_armed = False
             return
         item = self._queue.pop(0)
         self.send_item(item)
         QTimer.singleShot(max(0, int(item.get("delay", 0))), self._send_next)
+
+    def stop_sending(self, notify: str = "") -> None:
+        """Stop a running (looping) batch."""
+        was_running = self._loop_armed or bool(getattr(self, "_queue", None))
+        self._queue = []
+        self._loop_armed = False
+        if notify and was_running:
+            self.notify(notify, "ok")
+
+    def set_send_mode(self, loop: bool) -> None:
+        """Choose one-shot or looping for 依次发送 (R-351).
+
+        The mode is deliberately invisible on the button itself: it only shows
+        up in the button's context menu with a tick, so the header keeps a
+        single, unambiguous action.
+        """
+        self._send_loop = bool(loop)
+        if not self._send_loop:
+            self._loop_armed = False
+
+    def build_send_mode_menu(self) -> QMenu:
+        """The right-click menu for 依次发送, without showing it (R-351).
+
+        Kept separate from :meth:`send_mode_menu` so a test can inspect the
+        entries and their ticks without entering the modal event loop.
+        """
+        menu = QMenu(self)
+        menu.setStyleSheet(theme.menu_stylesheet())
+        once = menu.addAction(tr("cmd.sendmode.once"))
+        once.setCheckable(True)
+        once.setChecked(not self._send_loop)
+        once.triggered.connect(lambda _checked=False: self.set_send_mode(False))
+        loop = menu.addAction(tr("cmd.sendmode.loop"))
+        loop.setCheckable(True)
+        loop.setChecked(self._send_loop)
+        loop.triggered.connect(lambda _checked=False: self.set_send_mode(True))
+        menu.addSeparator()
+        stop = menu.addAction(tr("cmd.sendmode.stop"))
+        stop.setEnabled(self._loop_armed)
+        stop.triggered.connect(lambda _checked=False: self.stop_sending(
+            notify=tr("cmd.sendloop.stopped")))
+        return menu
+
+    def send_mode_menu(self, position: QPoint) -> None:
+        """Show :meth:`build_send_mode_menu` at ``position`` (global)."""
+        self.build_send_mode_menu().exec(position)
 
     def remove_item(self, item_id: str) -> None:
         timer = self.timers.pop(item_id, None)
