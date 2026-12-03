@@ -499,9 +499,61 @@ def main() -> int:
               type(panel.parentWidget()).__name__)
         next_()
 
+    def step_search_starts_folded(next_):
+        """R-352: 关键字搜索 opens folded, and "Find…" still expands it."""
+        panel = window.search_panel
+        # This runs after the search steps above, which leave it open; fold it
+        # once so the "reopen" case is what gets asserted.
+        if not panel._collapsed:
+            panel.toggle_collapsed()
+            app.processEvents()
+        check("R-352 折叠后只剩标题条（不含结果区）",
+              panel.body.isHidden()
+              and window.search_block.height()
+              <= panel.header.sizeHint().height() + 10,
+              f"block={window.search_block.height()} "
+              f"header={panel.header.sizeHint().height()}")
+        check("R-352 折叠时扩展命令吃掉剩余高度",
+              window.commands_panel.body.isVisible()
+              and window.cmd_block.height() > window.search_block.height() * 4,
+              f"cmd={window.cmd_block.height()} "
+              f"search={window.search_block.height()}")
+
+        # A fresh window is the real "打开窗口" case: it must come up folded.
+        fresh = OmniWindow(demo=True)
+        fresh.resize(1280, 820)
+        fresh.show()
+        QTest.qWait(250)
+        app.processEvents()
+        try:
+            check("R-352 新开窗口时关键字搜索默认折叠",
+                  fresh.search_panel._collapsed
+                  and fresh.search_panel.body.isHidden()
+                  and fresh.search_block.height()
+                  <= fresh.search_panel.header.sizeHint().height() + 10,
+                  f"collapsed={fresh.search_panel._collapsed} "
+                  f"block={fresh.search_block.height()}")
+            # "查找…" is an explicit request to see results.
+            fresh.focus_search()
+            QTest.qWait(150)
+            app.processEvents()
+            check("R-352 查找会展开结果区",
+                  not fresh.search_panel._collapsed
+                  and fresh.search_panel.body.isVisible())
+        finally:
+            fresh.close()
+            fresh.deleteLater()
+            app.processEvents()
+        next_()
+
     def step_search_pill(next_):
         """R-144: navigate to follow without search-specific controls."""
         panel = window.search_panel
+        # 关键字搜索 ships folded (R-352).  A hidden view never computes its
+        # scroll range, so "did it scroll" cannot be asked until it is shown.
+        if panel._collapsed:
+            panel.toggle_collapsed()
+            app.processEvents()
         panel.clear_all()
         # Enough rows to overflow, otherwise "did it scroll" cannot be asked.
         for index in range(240):
@@ -602,7 +654,6 @@ def main() -> int:
 
     def step_search_row_height(next_):
         """R-175: wrapped row heights are computed, never laid out.
-
         Switching to full screen re-asks *every* row for its height, twice
         (``setGridSize(QSize())`` then ``doItemsLayout()``).  When each answer
         built a ``QTextDocument`` the window froze for 2339.7 ms at 2000 hits;
@@ -9156,6 +9207,12 @@ def main() -> int:
     def step_sidebar_splitter(next_):
         """R-190: the boundary between commands and search is draggable."""
         split = window.sidebar_split
+        # 关键字搜索 ships folded (R-352), and a 44 px strip has nothing to drag.
+        # This step is about the divider, so it starts from the "both open" state
+        # the user gets after searching.
+        if window.search_panel._collapsed:
+            window.search_panel.toggle_collapsed()
+            app.processEvents()
         order = split.orientation()
         check("R-190 侧栏两块之间是可拖动的垂直分隔条",
               order == Qt.Vertical and split.count() == 2
@@ -10097,6 +10154,7 @@ def main() -> int:
     runner.add("timed_stop", step_timed_stop)
     runner.add("search", step_search)
     runner.add("search_check", step_search_check)
+    runner.add("R-352 search_starts_folded", step_search_starts_folded)
     runner.add("R-175 search_row_height", step_search_row_height)
     runner.add("search_all", step_search_all)
     runner.add("R-144 search_pill", step_search_pill)

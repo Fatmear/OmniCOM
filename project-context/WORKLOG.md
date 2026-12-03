@@ -6,6 +6,7 @@ Keep the newest ~40 rows live; move older blocks to `archive/worklog-YYYY.md`.
 
 | When | Area | What changed | Status |
 | --- | --- | --- | --- |
+| 12-03 | ui | R-352：关键字搜索面板启动默认折叠（44 px 标题条），首次显示时补一次侧栏重排；搜索类自测先展开再测量 | done |
 | 12-02 | ui | R-351：计数徽章重新紧贴标题；「依次发送」右键菜单可切一次/循环，勾选当前模式，可停止循环；标题可压缩避免头部溢出 | done `fbc7d33` |
 | 12-02 | ui | R-350：扩展命令勾选改为窗口内临时集合（不写 commands.json、不多窗口同步、重开未勾选）；头部粘贴图标左侧新增「依次发送」入口；标题可省略避免 8 图标溢出侧栏 | done `0bb56c6` |
 | 12-02 | update | R-349：启动后台与安装前回收废弃安装器工作区（保留运行中的），成功后释放 job 记录；真实安装清理 5.2 GB（14 工作区 + 旧暂存 + zip），数据不变，selftest/GUI 31/31、单测 8/8 | done `288b6ce` |

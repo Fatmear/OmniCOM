@@ -1367,6 +1367,12 @@ class OmniWindow(QMainWindow):
         layout.addWidget(self.sidebar_split, 1)
         self.sidebar_box = layout
         self._sidebar_widget = sidebar
+        # 关键字搜索 starts folded (user request, 2026-12-03): the log and the
+        # command list are the everyday surface, and an open result list spent
+        # half the column before anything had been searched.  ``toggle_collapsed``
+        # is used rather than setting ``_collapsed`` so the body visibility, the
+        # chevron and the splitter sizes all move together (R-352).
+        self.search_panel.toggle_collapsed()
         return sidebar
 
     def relayout_sidebar(self) -> None:
@@ -2700,6 +2706,12 @@ class OmniWindow(QMainWindow):
             # setSizes() in __init__ was silently clamped to the minimums.
             if self._split_looks_degenerate() or not self._saved_split:
                 self._apply_default_split()
+        if not self._sidebar_split_ready:
+            # ``toggle_collapsed()`` ran while the splitter had no real height,
+            # so the fold was recorded but never applied: the search card kept
+            # half the column until the user folded it by hand (R-352).
+            self._sidebar_split_ready = True
+            self.relayout_sidebar()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
