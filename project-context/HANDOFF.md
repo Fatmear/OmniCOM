@@ -1,11 +1,19 @@
 # Current handoff
-Updated: 2026-12-02 (R-348 deferred-update dialog and D installation recovery)
+Updated: 2026-12-08 (R-357 CLI occupancy visible while the port is closed)
 
 ## Now
 
-- **Latest request:** repair `D:/OmniCOM-1.1.3-win64/OmniCOM`; after deferring a
-  local package, reopening updates must allow downloading the latest version.
-  Committed and pushed as `09eb355`; **no rebuild, version bump or release**.
+- **Latest request:** 窗口串口**关闭**时 CLI 占用该口，窗口点「打开串口」只报
+  「被其他程序占用」，顶部栏也不显示 `CLI` 提示。已修。
+- **L-359 / R-357:** 根因是 `cli_ports()` 只遍历「已打开」的串口；串口关闭时
+  `status.port/want` 为空，CLI 占用完全不可见。修法：`_owned_ports()` 追加下拉框
+  选中串口，`_on_port_picked` 立即重算（不等 1.5 s 轮询），`_friendly_error` 在
+  占用者是 CLI 时报「正被命令行（CLI）使用」。
+- **Verified:** `ui_selftest` R-357 **9/9**、R-345 **23/23**、R-185 全通过；
+  全量 A/B：改动前 858 PASS / 39 FAIL，改动后 868 PASS / **38 FAIL**（无新增，
+  全是 L-345 既有问题）；`ruff` 全绿；协议自检 23/23。
+- **No version bump / no release.** 只改源码与自检。
+
 - **L-355 / R-348:** new dialogs no longer inherit restart intent from pending;
   recheck resets restart intent and button text; same-dialog defer keeps retry.
 - **Recovery complete:** target was actually 1.1.6 (last successful installer

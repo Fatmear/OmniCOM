@@ -2126,6 +2126,10 @@ class OmniWindow(QMainWindow):
         if not port:
             return
         self.settings.setValue("serial/lastPort", port)
+        # The CLI chip follows the port the 打开串口 button would claim, so a new
+        # selection must re-evaluate it now rather than on the next 1.5 s tick
+        # (L-357).  The lock read is a directory listing plus one tiny file.
+        self._poll_cli_ports()
         status = self._status
         if not (status.get("connected") or status.get("reconnecting")):
             return
@@ -2144,12 +2148,22 @@ class OmniWindow(QMainWindow):
     CLI_POLL_MS = 1500
 
     def cli_ports(self) -> list[str]:
-        """Ports this window owns that another process holds the lock for.
+        """Ports this window *wants to drive* but another process holds the lock for.
 
-        A CLI that finds the window busy opens the port **itself** (R-185), so a
-        window that owns COM3 shows 未连接 while COM3 is actually being driven.
-        The lock files are the only shared truth about that: ``PortLock`` writes
-        the pid of whoever holds each one, and the pid is filtered out here so a
+        Two situations must both raise the CLI chip:
+
+        * the window has the port **open** (or is reconnecting to it) while a CLI
+          also holds the lock - the CLI found the window busy and opened the port
+          itself (R-185);
+        * the port is **closed** but still selected in the combo, and a CLI holds
+          it.  The window's ``serial`` is empty then, so checking only the open
+          port missed this case entirely: the user clicked 打开串口, got
+          "被其他程序占用", and the title bar showed nothing to explain who had
+          it (L-357).  The selected port is exactly what the 打开串口 button would
+          try to claim, so it is the port whose occupancy the user needs to see.
+
+        The lock files are the only shared truth about occupancy: ``PortLock``
+        writes the pid of whoever holds each one, and the pid is filtered out so a
         lock the window took itself never raises the chip.
         """
         from ..cli import lock_busy, lock_owner  # imported late: CLI is heavy
@@ -2165,15 +2179,26 @@ class OmniWindow(QMainWindow):
         return busy
 
     def _owned_ports(self) -> list[str]:
-        """Every port name this window is attached to (open or reconnecting)."""
+        """Port names this window is attached to, or about to attach to.
+
+        The open (or reconnecting) port comes first; the port selected in the
+        combo is added when it differs, so a CLI that grabbed the port the user is
+        looking at is visible **before** they click 打开串口.  Reading a log file
+        owns no port at all, so log mode returns nothing.
+        """
+        if getattr(self, "_log_mode", ""):
+            return []                    # a file being read owns no port
         status = self._status or {}
         ports: list[str] = []
-        port = str(status.get("port") or status.get("want") or "")
-        if port:
-            ports.append(port)
-        if getattr(self, "_log_mode", ""):
-            ports = []                   # a file being read owns no port
+        open_port = str(status.get("port") or status.get("want") or "")
+        if open_port:
+            ports.append(open_port)
+        # ``currentData()`` is the device name; ``currentText()`` may be a label.
+        selected = str(self.port_combo.currentData() or "")
+        if selected and not any(control.same_port(selected, item) for item in ports):
+            ports.append(selected)
         return ports
+
 
     def _poll_cli_ports(self) -> None:
         """Refresh the CLI indicator (R-345)."""

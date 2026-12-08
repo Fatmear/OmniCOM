@@ -6,6 +6,7 @@ Keep the newest ~40 rows live; move older blocks to `archive/worklog-YYYY.md`.
 
 | When | Area | What changed | Status |
 | --- | --- | --- | --- |
+| 12-08 | ui/cli | R-357：窗口串口**关闭**时 `_owned_ports()` 也检查下拉框选中串口，CLI 占用会点亮顶部栏 `CLI` 提示条并写明串口；打开失败改报「正被命令行（CLI）使用」；切换串口立即重算提示 | in-progress |
 | 12-03 | ui | R-352：关键字搜索面板启动默认折叠（44 px 标题条），首次显示时补一次侧栏重排；搜索类自测先展开再测量 | done 33661f0 |
 | 12-02 | ui | R-351：计数徽章重新紧贴标题；「依次发送」右键菜单可切一次/循环，勾选当前模式，可停止循环；标题可压缩避免头部溢出 | done `fbc7d33` |
 | 12-02 | ui | R-350：扩展命令勾选改为窗口内临时集合（不写 commands.json、不多窗口同步、重开未勾选）；头部粘贴图标左侧新增「依次发送」入口；标题可省略避免 8 图标溢出侧栏 | done `0bb56c6` |

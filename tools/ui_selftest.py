@@ -8607,6 +8607,86 @@ def main() -> int:
         window.cli_timer.start()
         next_()
 
+    def step_cli_port_closed(next_):
+        """R-357: the chip must also appear while the port is still *closed*.
+
+        The reported bug: the window had the port closed, a CLI took it, and
+        clicking 打开串口 failed with "被其他程序占用" while the title bar showed
+        nothing.  ``cli_ports()`` only looked at the *open* port, which is empty
+        when the port is closed, so the CLI was invisible.  The port selected in
+        the combo is what the button would claim, so it must be probed too.
+        """
+        from omnicom import cli
+
+        window.cli_timer.stop()
+        window._cli_owners = []
+        window._log_mode = ""
+        window._status = {}                       # port closed
+        window.port_combo.blockSignals(True)
+        index = window.port_combo.findData("COM357")
+        if index < 0:
+            window.port_combo.insertItem(0, "COM357", "COM357")
+            index = 0
+        window.port_combo.setCurrentIndex(index)
+        window.port_combo.blockSignals(False)
+
+        check("R-357 关闭状态下选中的串口算作待连接串口",
+              window._owned_ports() == ["COM357"], str(window._owned_ports()))
+        check("R-357 没有 CLI 占用时不显示提示",
+              window.cli_ports() == [], str(window.cli_ports()))
+
+        child_pid = os.getpid() + 1
+        handle = open(cli.lock_path("COM357"), "a+")  # noqa: SIM115 - held
+        try:
+            with open(cli.lock_owner_path("COM357"), "w", encoding="ascii") as owner:
+                owner.write(f"{child_pid}\n")
+            check("R-357 测试能占住端口锁", cli._try_lock(handle))
+            busy = window.cli_ports()
+            check("R-357 窗口关着串口也能看出 CLI 占用",
+                  busy == ["COM357"], busy)
+            window._poll_cli_ports()
+            app.processEvents()
+            check("R-357 关闭状态下提示条同样亮起",
+                  window.titlebar.cli_chip.isVisible())
+            check("R-357 提示条写明是哪一路串口",
+                  "COM357" in window.titlebar.cli_chip.toolTip(),
+                  window.titlebar.cli_chip.toolTip())
+            # The error the user actually sees must name the culprit instead of
+            # sending them hunting for a phantom "other program" (L-357).
+            from omnicom.serial_port import _friendly_error
+            text = _friendly_error(PermissionError(13, "Access is denied."),
+                                   "COM357", present=True)
+            check("R-357 打开失败时说明是 CLI 占用",
+                  "CLI" in text and "命令行" in text, text)
+        finally:
+            with contextlib.suppress(Exception):
+                cli._unlock(handle)
+            handle.close()
+
+        window._poll_cli_ports()
+        app.processEvents()
+        check("R-357 CLI 释放后提示条自动熄灭",
+              not window.titlebar.cli_chip.isVisible()
+              and window.cli_ports() == [], str(window.cli_ports()))
+
+        # Switching the combo must re-evaluate at once, not on the next tick.
+        window._cli_owners = []
+        window._status = {}
+        window.port_combo.blockSignals(False)
+        window._on_port_picked(window.port_combo.currentIndex())
+        check("R-357 切换串口后立即刷新提示状态",
+              window.cli_ports() == [], str(window.cli_ports()))
+
+        window.port_combo.blockSignals(True)
+        index = window.port_combo.findData("COM357")
+        if index >= 0:
+            window.port_combo.removeItem(index)
+        window.port_combo.blockSignals(False)
+        window._status = {}
+        window._poll_cli_ports()
+        window.cli_timer.start()
+        next_()
+
     def step_shared_awake(next_):
         """R-346 (1): 保持屏幕常亮 is one machine-wide switch, not per window.
 
@@ -10286,6 +10366,7 @@ def main() -> int:
     runner.add("R-217 control_endpoint_async", step_control_endpoint_async)
     runner.add("R-345 search_big_log", step_search_hygiene)
     runner.add("R-345 cli_indicator", step_cli_indicator)
+    runner.add("R-357 cli_port_closed", step_cli_port_closed)
     runner.add("R-346 shared_awake", step_shared_awake)
     runner.add("R-346 awake_policy", step_awake_policy)
     runner.add("R-347 plugin_upgrade_recovery", step_plugin_upgrade_recovery)

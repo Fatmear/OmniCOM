@@ -776,6 +776,24 @@ def _normalise(opts: dict) -> dict:
     return out
 
 
+def _held_by_cli(port: str) -> bool:
+    """True when the **command line** (not this process) holds ``port``.
+
+    The GUI and the CLI share one lock directory, so a held lock plus an owner pid
+    that is not ours is the one shared fact that identifies a CLI occupant
+    (R-345).  Imported here, not at module level, because ``cli`` imports this
+    module - a top-level import would be circular.
+    """
+    try:
+        from .cli import lock_busy, lock_owner
+    except Exception:                       # never let a probe break the message
+        return False
+    try:
+        return lock_busy(port) and lock_owner(port) != os.getpid()
+    except Exception:
+        return False
+
+
 def _friendly_error(exc: Exception, port: str, present: bool | None = None) -> str:
     """Human wording for a pyserial failure.
 
@@ -794,6 +812,13 @@ def _friendly_error(exc: Exception, port: str, present: bool | None = None) -> s
     if denied:
         if present is False:
             return f"{port} 已拔出（设备不在串口列表中）"
+        if _held_by_cli(port):
+            # Naming the culprit turns "被其他程序占用" (which sends the user
+            # hunting through Task Manager) into an actionable sentence: the
+            # command line holds it, this window cannot take it, and the title
+            # bar now says so too (L-357).
+            return (f"{port} 正被命令行（CLI）使用，界面暂时无法打开；"
+                    f"等 CLI 结束后再点「打开串口」")
         return f"{port} 被其他程序占用"
     if missing:
         if present is False:
